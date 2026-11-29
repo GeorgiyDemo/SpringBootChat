@@ -9,7 +9,7 @@ COPY web/ ./
 RUN npm run build
 
 # 2. Собираем Spring Boot и кладём статику внутрь jar
-FROM maven:3.9.16-eclipse-temurin-21 AS backend
+FROM maven:3.9-eclipse-temurin-26 AS backend
 WORKDIR /app
 COPY demkaserver/pom.xml ./
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline
