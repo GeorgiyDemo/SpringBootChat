@@ -1,159 +1,118 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.MessageDBEntity;
-import com.demka.demkaserver.entities.database.RoomDBEntity;
+import com.demka.demkaserver.entities.DeletedMessage;
+import com.demka.demkaserver.entities.Message;
+import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.User;
+import com.demka.demkaserver.errors.ApiException;
+import com.demka.demkaserver.repos.DeletedMessageRepository;
 import com.demka.demkaserver.repos.MessageRepository;
-import com.demka.demkaserver.utils.TimeUtil;
 import com.demka.demkaserver.utils.UUIDUtil;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
-
 /**
- * Сервис для работы с сообщениями
+ * Отправка, история и удаление сообщений.
  */
 @Service
+@RequiredArgsConstructor
 public class MessageService {
 
-    private final MessageRepository messageRepo;
+    public static final int MAX_PAGE_SIZE = 200;
 
-    /**
-     * Instantiates a new Message service.
-     *
-     * @param messageRepo the message repo
-     */
-    @Autowired
-    public MessageService(MessageRepository messageRepo) {
-        this.messageRepo = messageRepo;
-    }
+    private final MessageRepository messageRepository;
+    private final DeletedMessageRepository deletedMessageRepository;
+    private final RoomService roomService;
+    private final MessageClock messageClock;
 
-    /**
-     * Отдельный метод для получения последнего сообщения пользователя по времени
-     *
-     * @param userId - идентификатор пользователя
-     * @return message db entity
-     */
-    public MessageDBEntity getLastMessageByUser(String userId) {
-
-        Pageable pageLimit = PageRequest.of(0, 1, Sort.by(Sort.Direction.DESC, "time_created"));
-        List<MessageDBEntity> userMessageList = messageRepo.findAllByUser(userId, pageLimit);
-        if (userMessageList.size() != 1) {
-            return null;
+    public Message send(Room room, User sender, String text) {
+        String normalizedText = text == null ? "" : text.trim();
+        if (normalizedText.isEmpty()) {
+            throw ApiException.badRequest("EMPTY_MESSAGE", "Сообщение не может быть пустым");
         }
-        return userMessageList.get(0);
+
+        Message message = new Message();
+        message.setId(UUIDUtil.newId());
+        message.setRoomId(room.getId());
+        message.setUserId(sender.getId());
+        message.setUserName(sender.getName());
+        message.setText(normalizedText);
+        message.setTimeCreated(messageClock.next());
+        Message saved = messageRepository.save(message);
+        roomService.recordLastMessage(room, saved);
+        return saved;
     }
 
-    /**
-     * Создание нового сообщения
-     *
-     * @param userId   - идентификатор пользователя, который отправил сообщение
-     * @param userName - имя пользователя, который отправляет сообщение
-     * @param text     - текст сообщения
-     * @param roomId   - идентификатор комнаты, куда отправляется сообщение
-     * @return message db entity
-     */
-    public MessageDBEntity create(String userId, String userName, String text, String roomId) {
+    public List<Message> history(Room room, Long before, int limit) {
+        int pageSize = Math.max(1, Math.min(limit, MAX_PAGE_SIZE));
+        Pageable pageable = PageRequest.of(0, pageSize);
 
-        MessageDBEntity newMessage = new MessageDBEntity();
-        newMessage.setUserId(userId);
-        newMessage.setUserName(userName);
-        newMessage.setText(text);
-        newMessage.setRoomId(roomId);
+        List<Message> messages = before == null || before <= 0
+                ? messageRepository.findByRoomIdOrderByTimeCreatedDesc(room.getId(), pageable)
+                : messageRepository.findByRoomIdAndTimeCreatedLessThanEqualOrderByTimeCreatedDesc(
+                        room.getId(),
+                        before,
+                        pageable
+                );
 
-        newMessage.setTimeCreated(TimeUtil.unixTime());
-        newMessage.setId(UUIDUtil.newId());
-
-        messageRepo.save(newMessage);
-        return newMessage;
+        List<Message> chronological = new ArrayList<>(messages);
+        Collections.reverse(chronological);
+        return chronological;
     }
 
-    /**
-     * Обновление сообщения
-     *
-     * @param oldObj - старый объект сообщения
-     * @param newObj - новый оьъект сообщения
-     */
-    public void update(MessageDBEntity oldObj, MessageDBEntity newObj) {
-        messageRepo.delete(oldObj);
-        messageRepo.save(newObj);
-    }
+    public void delete(User requester, String messageId) {
+        Message message = messageRepository.findById(messageId)
+                .orElseThrow(() -> ApiException.notFound("MESSAGE_NOT_FOUND", "Сообщение не найдено"));
 
+        Room room = roomService.requireMember(message.getRoomId(), requester.getId());
+        boolean isAuthor = requester.getId().equals(message.getUserId());
+        boolean isRoomCreator = requester.getId().equals(room.getCreatorId());
 
-    /**
-     * Получение новых сообщний по каждой комнате, время которых больше, чем указанное в ts
-     *
-     * @param roomsList - список комнат пользователя (предварительно вызывается в findUserRooms)
-     * @param ts        - UNIX-время
-     * @return new messages by rooms
-     */
-    public List<MessageDBEntity> getNewMessagesByRooms(List<RoomDBEntity> roomsList, Long ts) {
-        List<MessageDBEntity> messagesList = new ArrayList<>();
-
-        for (RoomDBEntity room : roomsList) {
-            messagesList.addAll(messageRepo.getNewMessagesByRoom(room.getId(), ts));
+        if (!isAuthor && !isRoomCreator) {
+            throw ApiException.forbidden("Можно удалять только свои сообщения");
         }
-        return messagesList;
+        messageRepository.delete(message);
 
-    }
+        DeletedMessage tombstone = new DeletedMessage();
+        tombstone.setId(message.getId());
+        tombstone.setRoomId(message.getRoomId());
+        tombstone.setDeletedAt(messageClock.next());
+        tombstone.setDeletedAtDate(Instant.ofEpochMilli(tombstone.getDeletedAt()));
+        deletedMessageRepository.save(tombstone);
 
-    /**
-     * Получение всех сообщний по каждой комнате
-     *
-     * @param roomsList - список комнат пользователя (предварительно вызывается в findUserRooms)
-     * @return all messages by rooms
-     */
-    public List<MessageDBEntity> getAllMessagesByRooms(List<RoomDBEntity> roomsList) {
-        List<MessageDBEntity> messagesList = new ArrayList<>();
-        Pageable pageLimit = PageRequest.of(0, Integer.MAX_VALUE, Sort.by(Sort.Direction.ASC, "time_created"));
-        for (RoomDBEntity room : roomsList) {
-            messagesList.addAll(messageRepo.findAllByRoomId(room.getId(), pageLimit));
+        if (message.getTimeCreated() != null && message.getTimeCreated().equals(room.getLastMessageAt())) {
+            messageRepository.findFirstByRoomIdOrderByTimeCreatedDesc(room.getId())
+                    .ifPresentOrElse(
+                            lastMessage -> roomService.recordLastMessage(room, lastMessage),
+                            () -> roomService.clearLastMessage(room.getId(), message.getTimeCreated())
+                    );
         }
-        return messagesList;
     }
 
-    /**
-     * Получение сообщений по конкретной комнате
-     *
-     * @param roomId - идентификатор комнаты
-     * @return list
-     */
-    public List<MessageDBEntity> findByRoom(String roomId) {
-        Pageable pageLimit = PageRequest.of(0, Integer.MAX_VALUE, Sort.by(Sort.Direction.ASC, "time_created"));
-        return messageRepo.findAllByRoomId(roomId, pageLimit);
+    public List<Message> updates(Collection<Room> rooms, long ts) {
+        if (rooms == null || rooms.isEmpty()) {
+            return List.of();
+        }
+        List<String> roomIds = rooms.stream().map(Room::getId).toList();
+        return messageRepository.findByRoomIdInAndTimeCreatedGreaterThanOrderByTimeCreatedAsc(
+                roomIds,
+                ts,
+                PageRequest.of(0, MAX_PAGE_SIZE)
+        );
     }
 
-    /**
-     * Поиск сообщения по его id
-     *
-     * @param id - идентификатор сообщения
-     * @return optional
-     */
-    public Optional<MessageDBEntity> find(String id) {
-        return messageRepo.findById(id);
+    public List<DeletedMessage> deletions(Collection<Room> rooms, long ts) {
+        if (rooms == null || rooms.isEmpty()) {
+            return List.of();
+        }
+        List<String> roomIds = rooms.stream().map(Room::getId).toList();
+        return deletedMessageRepository.findByRoomIdInAndDeletedAtGreaterThan(roomIds, ts);
     }
-
-    /**
-     * Удаление сообщения по его объекту
-     *
-     * @param item - объект сообщения
-     */
-    public void delete(MessageDBEntity item) {
-        messageRepo.delete(item);
-    }
-
-    /**
-     * Поиск всех сообщений
-     *
-     * @return list
-     */
-    public List<MessageDBEntity> findAll() {
-        return messageRepo.findAll();
-    }
-
 }

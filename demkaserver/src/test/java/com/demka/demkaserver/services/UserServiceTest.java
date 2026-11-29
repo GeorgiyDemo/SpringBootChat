@@ -1,272 +1,186 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.UserDBEntity;
-import com.demka.demkaserver.entities.request.UpdatePasswordEntity;
-import com.demka.demkaserver.gen.MyDataGenerator;
+import com.demka.demkaserver.dto.RegisterRequest;
+import com.demka.demkaserver.entities.User;
+import com.demka.demkaserver.errors.ApiException;
 import com.demka.demkaserver.repos.UserRepository;
-import org.junit.Assert;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
-import org.springframework.test.context.junit4.SpringRunner;
+import com.demka.demkaserver.security.PasswordService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 
-/**
- * The type User service test.
- */
-@RunWith(SpringRunner.class)
-@SpringBootTest
-public class UserServiceTest {
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-    @Autowired
-    private UserService userService;
+@ExtendWith(MockitoExtension.class)
+class UserServiceTest {
 
-    @MockBean
+    @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private PasswordService passwordService;
 
-    /**
-     * Create.
-     */
+    @InjectMocks
+    private UserService userService;
+
     @Test
-    public void create() {
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Assert.assertNotNull(testUser);
-        Assert.assertNotNull(testUser.getLogin());
-        Assert.assertNotNull(testUser.getPassword());
-        Assert.assertNotNull(testUser.getMasterKey());
-        Assert.assertNotNull(testUser.getName());
-        Assert.assertNotNull(testUser.getKey());
-        Assert.assertNotNull(testUser.getTimeCreated());
-        Assert.assertNotNull(testUser.getId());
+    void registerCreatesUserWithNormalizedLoginAndHashedSecrets() {
+        when(userRepository.existsByLogin("test@example.com")).thenReturn(false);
+        when(userRepository.existsByName("Alice")).thenReturn(false);
+        when(passwordService.encode("password123")).thenReturn("bcrypt-password");
+        when(passwordService.encode("master-key-123")).thenReturn("bcrypt-master");
+        when(userRepository.save(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        User user = userService.register(new RegisterRequest(
+                "  Test@Example.com ",
+                "password123",
+                " Alice ",
+                "master-key-123"
+        ));
+
+        assertThat(user.getLogin()).isEqualTo("test@example.com");
+        assertThat(user.getName()).isEqualTo("Alice");
+        assertThat(user.getPassword()).isEqualTo("bcrypt-password");
+        assertThat(user.getMasterKey()).isEqualTo("bcrypt-master");
+        assertThat(user.getKey()).isNotBlank();
+        assertThat(user.getId()).isNotBlank();
+        assertThat(user.getTimeCreated()).isPositive();
     }
 
-    /**
-     * Find.
-     */
     @Test
-    public void find() {
+    void registerRejectsSamePasswordAndMasterKey() {
+        assertThatThrownBy(() -> userService.register(new RegisterRequest(
+                "test@example.com",
+                "password123",
+                "Alice",
+                "password123"
+        )))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("SAME_SECRETS");
 
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Optional<UserDBEntity> expected = Optional.of(testUser);
-        Mockito.doReturn(expected).when(userRepository).findById(testUser.getId());
-        Optional<UserDBEntity> nullUserOptional = userService.find(testUser.getId() + "1");
-        Assert.assertTrue(nullUserOptional.isEmpty());
-        Optional<UserDBEntity> checkUserOptional = userService.find(testUser.getId());
-        Assert.assertTrue(checkUserOptional.isPresent());
-        UserDBEntity checkUser = checkUserOptional.get();
-        Assert.assertEquals(testUser.getLogin(), checkUser.getLogin());
-        Assert.assertEquals(testUser.getPassword(), checkUser.getPassword());
-        Assert.assertEquals(testUser.getName(), checkUser.getName());
-        Assert.assertEquals(testUser.getMasterKey(), checkUser.getMasterKey());
-        Assert.assertNotNull(checkUser.getKey());
-        Assert.assertNotNull(checkUser.getTimeCreated());
-        Assert.assertNotNull(checkUser.getId());
+        verify(userRepository, never()).save(any());
     }
 
-    /**
-     * Update.
-     */
     @Test
-    public void update() {
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
+    void registerRejectsDuplicateLogin() {
+        when(userRepository.existsByLogin("test@example.com")).thenReturn(true);
 
-        UpdatePasswordEntity passwordEntity = new UpdatePasswordEntity();
-        String updatedPassword = testUser.getPassword() + "1";
-        passwordEntity.setEmail(testUser.getLogin());
-        passwordEntity.setNewPassword(updatedPassword);
-        passwordEntity.setMasterKey(testUser.getMasterKey());
-
-        String oldPassword = testUser.getPassword();
-        userService.update(testUser, passwordEntity);
-        String newPassword = testUser.getPassword();
-        Assert.assertNotEquals(oldPassword, newPassword);
-
-        Optional<UserDBEntity> expected = Optional.of(testUser);
-        Mockito.doReturn(expected).when(userRepository).findById(testUser.getId());
-        Optional<UserDBEntity> checkUserOptional = userService.find(testUser.getId());
-        Assert.assertTrue(checkUserOptional.isPresent());
-        UserDBEntity checkUser = checkUserOptional.get();
-        Assert.assertNotNull(checkUser);
-        Assert.assertEquals(passwordEntity.getNewPassword(), checkUser.getPassword());
-        Assert.assertNotNull(checkUser.getKey());
-        Assert.assertNotNull(checkUser.getTimeCreated());
-        Assert.assertNotNull(checkUser.getId());
+        assertThatThrownBy(() -> userService.register(new RegisterRequest(
+                "test@example.com",
+                "password123",
+                "Alice",
+                "master-key-123"
+        )))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("LOGIN_TAKEN");
     }
 
-    /**
-     * Find by master key and email.
-     */
     @Test
-    public void findByMasterKeyAndEmail() {
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Optional<UserDBEntity> expected = Optional.of(testUser);
-        Mockito.doReturn(expected).when(userRepository).findByMasterKeyAndEmail(testUser.getMasterKey(), testUser.getLogin());
-        Optional<UserDBEntity> nullUserOptional = userService.findByMasterKeyAndEmail(testUser.getMasterKey() + "1", testUser.getLogin());
-        Assert.assertTrue(nullUserOptional.isEmpty());
-        Optional<UserDBEntity> checkUserOptional = userService.findByMasterKeyAndEmail(testUser.getMasterKey(), testUser.getLogin());
-        Assert.assertTrue(checkUserOptional.isPresent());
-        UserDBEntity checkUser = checkUserOptional.get();
-        Assert.assertNotNull(checkUser);
-        Assert.assertEquals(testUser.getLogin(), checkUser.getLogin());
-        Assert.assertEquals(testUser.getPassword(), checkUser.getPassword());
-        Assert.assertEquals(testUser.getName(), checkUser.getName());
-        Assert.assertEquals(testUser.getMasterKey(), checkUser.getMasterKey());
-        Assert.assertNotNull(checkUser.getKey());
-        Assert.assertNotNull(checkUser.getTimeCreated());
-        Assert.assertNotNull(checkUser.getId());
+    void authenticateUpgradesLegacyPasswordHash() {
+        User user = user("u1", "legacy-hash");
+        User upgraded = user("u1", "bcrypt-password");
+        when(userRepository.findByLogin("test@example.com")).thenReturn(Optional.of(user));
+        when(passwordService.matchesPassword("password123", "legacy-hash")).thenReturn(true);
+        when(passwordService.needsUpgrade("legacy-hash")).thenReturn(true);
+        when(passwordService.encode("password123")).thenReturn("bcrypt-password");
+        when(userRepository.findById("u1")).thenReturn(Optional.of(upgraded));
+
+        User authenticated = userService.authenticate("Test@Example.com", "password123");
+
+        assertThat(authenticated.getPassword()).isEqualTo("bcrypt-password");
+        verify(userRepository).updatePassword("u1", "bcrypt-password");
     }
 
-    /**
-     * Check auth by login password.
-     */
     @Test
-    public void checkAuthByLoginPassword() {
+    void authenticateRejectsWrongPassword() {
+        User user = user("u1", "bcrypt-password");
+        when(userRepository.findByLogin("test@example.com")).thenReturn(Optional.of(user));
+        when(passwordService.matchesPassword("wrong", "bcrypt-password")).thenReturn(false);
 
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Optional<UserDBEntity> expected = Optional.of(testUser);
-
-        Mockito.doReturn(expected).when(userRepository).checkUserAuth(testUser.getLogin(), testUser.getPassword());
-        UserDBEntity testNullUser = userService.checkAuth(testUser.getLogin(), testUser.getPassword() + "1");
-        Assert.assertNull(testNullUser);
-        UserDBEntity checkUser = userService.checkAuth(testUser.getLogin(), testUser.getPassword());
-        Assert.assertNotNull(checkUser);
-        Assert.assertEquals(testUser.getPassword(), checkUser.getPassword());
-        Assert.assertEquals(testUser.getLogin(), checkUser.getLogin());
-        Assert.assertEquals(testUser.getName(), checkUser.getName());
-        Assert.assertEquals(testUser.getMasterKey(), checkUser.getMasterKey());
-        Assert.assertNotNull(checkUser.getKey());
-        Assert.assertNotNull(checkUser.getTimeCreated());
-        Assert.assertNotNull(checkUser.getId());
+        assertThatThrownBy(() -> userService.authenticate("test@example.com", "wrong"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(exception -> {
+                    ApiException apiException = (ApiException) exception;
+                    assertThat(apiException.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
+                    assertThat(apiException.getCode()).isEqualTo("INVALID_CREDENTIALS");
+                });
     }
 
-    /**
-     * Test check auth by key.
-     */
     @Test
-    public void testCheckAuthByKey() {
+    void authenticateSimulatesCheckForUnknownLogin() {
+        when(userRepository.findByLogin("missing@example.com")).thenReturn(Optional.empty());
 
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Optional<UserDBEntity> expected = Optional.of(testUser);
+        assertThatThrownBy(() -> userService.authenticate("missing@example.com", "password123"))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("INVALID_CREDENTIALS");
 
-        Mockito.doReturn(expected).when(userRepository).checkUserKey(testUser.getKey());
-        UserDBEntity testNullUser = userService.checkAuth(testUser.getKey() + "1");
-        Assert.assertNull(testNullUser);
-        UserDBEntity checkUser = userService.checkAuth(testUser.getKey());
-        Assert.assertNotNull(checkUser);
-        Assert.assertEquals(testUser.getPassword(), checkUser.getPassword());
-        Assert.assertEquals(testUser.getLogin(), checkUser.getLogin());
-        Assert.assertEquals(testUser.getName(), checkUser.getName());
-        Assert.assertEquals(testUser.getMasterKey(), checkUser.getMasterKey());
-        Assert.assertNotNull(checkUser.getKey());
-        Assert.assertNotNull(checkUser.getTimeCreated());
-        Assert.assertNotNull(checkUser.getId());
+        verify(passwordService).simulatePasswordCheck("password123");
     }
 
-    /**
-     * Check user key.
-     */
     @Test
-    public void checkUserKey() {
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Optional<UserDBEntity> expected = Optional.of(testUser);
-        Mockito.doReturn(expected).when(userRepository).checkUserKey(testUser.getKey());
-        boolean authFalseFlag = userService.checkUserKey(testUser.getKey() + "1");
-        Assert.assertFalse(authFalseFlag);
-        boolean authTrueFlag = userService.checkUserKey(testUser.getKey());
-        Assert.assertTrue(authTrueFlag);
+    void resetPasswordRejectsUnknownLoginWithoutLeakingTiming() {
+        when(userRepository.findByLogin("missing@example.com")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> userService.resetPassword("missing@example.com", "master-key", "new-password"))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("RESET_FAILED");
+
+        verify(passwordService).simulatePasswordCheck("master-key");
     }
 
-    /**
-     * Find by key.
-     */
     @Test
-    public void findByKey() {
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        Optional<UserDBEntity> expected = Optional.of(testUser);
-        Mockito.doReturn(expected).when(userRepository).checkUserKey(testUser.getKey());
-        Optional<UserDBEntity> nullUserOptional = userService.findByKey(testUser.getKey() + "1");
-        Assert.assertTrue(nullUserOptional.isEmpty());
-        Optional<UserDBEntity> checkUserOptional = userService.findByKey(testUser.getKey());
-        Assert.assertTrue(checkUserOptional.isPresent());
-        UserDBEntity checkUser = checkUserOptional.get();
-        Assert.assertEquals(testUser.getLogin(), checkUser.getLogin());
-        Assert.assertEquals(testUser.getPassword(), checkUser.getPassword());
-        Assert.assertEquals(testUser.getName(), checkUser.getName());
-        Assert.assertEquals(testUser.getMasterKey(), checkUser.getMasterKey());
-        Assert.assertNotNull(checkUser.getKey());
-        Assert.assertNotNull(checkUser.getTimeCreated());
-        Assert.assertNotNull(checkUser.getId());
+    void resetPasswordUpdatesCredentialsAndRotatesApiKey() {        User user = user("u1", "old-bcrypt");
+        user.setMasterKey("plain-master");
+        User updated = user("u1", "new-bcrypt");
+        updated.setMasterKey("new-master-bcrypt");
+        updated.setKey("new-key");
+
+        when(userRepository.findByLogin("test@example.com")).thenReturn(Optional.of(user));
+        when(passwordService.matchesMasterKey("master-key-123", "plain-master")).thenReturn(true);
+        when(passwordService.needsUpgrade("plain-master")).thenReturn(true);
+        when(passwordService.encode("new-password")).thenReturn("new-bcrypt");
+        when(passwordService.encode("master-key-123")).thenReturn("new-master-bcrypt");
+        when(userRepository.findById("u1")).thenReturn(Optional.of(updated));
+
+        User result = userService.resetPassword("test@example.com", "master-key-123", "new-password");
+
+        assertThat(result.getPassword()).isEqualTo("new-bcrypt");
+        assertThat(result.getMasterKey()).isEqualTo("new-master-bcrypt");
+
+        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(userRepository).updateCredentials(
+                eq("u1"),
+                eq("new-bcrypt"),
+                eq("new-master-bcrypt"),
+                keyCaptor.capture()
+        );
+        assertThat(keyCaptor.getValue()).isNotBlank().isNotEqualTo("key-u1");
     }
 
-    /**
-     * Search all users by limit.
-     */
-    @Test
-    public void searchAllUsersByLimit() {
-        List<UserDBEntity> testUsersList = new ArrayList<>();
-        int limit = 200;
-        for (int i = 0; i < limit; i++)
-            testUsersList.add(MyDataGenerator.createdUserGen(userService));
-        UserDBEntity requestUser = MyDataGenerator.createdUserGen(userService);
-        Pageable pageLimit = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "time_created"));
-        Mockito.doReturn(testUsersList).when(userRepository).findAllLimit(pageLimit);
-        List<UserDBEntity> resultList = userService.searchUsers(null, limit, requestUser.getKey());
-        Assert.assertEquals(limit, resultList.size());
-        Assert.assertEquals(testUsersList, resultList);
-    }
-
-    /**
-     * Search all users by name.
-     */
-    @Test
-    public void searchAllUsersByName() {
-        List<UserDBEntity> testUsersList = new ArrayList<>();
-        UserDBEntity requestUser = MyDataGenerator.createdUserGen(userService);
-        String subString = "TEST";
-        int limit = 200;
-        for (int i = 0; i < limit; i++) {
-            UserDBEntity bufUser = MyDataGenerator.createdUserGen(userService);
-            bufUser.setName(subString + bufUser.getName());
-            testUsersList.add(bufUser);
-        }
-        Pageable pageLimit = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "time_created"));
-        Mockito.doReturn(testUsersList).when(userRepository).findAllByNameLimit(subString, pageLimit);
-        List<UserDBEntity> resultList = userService.searchUsers(subString, limit, requestUser.getKey());
-        Assert.assertEquals(limit, resultList.size());
-        Assert.assertEquals(testUsersList, resultList);
-    }
-
-    /**
-     * Delete.
-     */
-    @Test
-    public void delete() {
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        userService.delete(testUser);
-        Mockito.verify(userRepository, Mockito.times(1)).delete(testUser);
-    }
-
-    /**
-     * Find all.
-     */
-    @Test
-    public void findAll() {
-        List<UserDBEntity> testUsersList = new ArrayList<>();
-        int itemsCount = 3;
-        for (int i = 0; i < itemsCount; i++)
-            testUsersList.add(MyDataGenerator.createdUserGen(userService));
-        Mockito.doReturn(testUsersList).when(userRepository).findAll();
-        List<UserDBEntity> resultList = userService.findAll();
-        Assert.assertEquals(itemsCount, resultList.size());
+    private User user(String id, String password) {
+        User user = new User();
+        user.setId(id);
+        user.setName("Alice");
+        user.setLogin("test@example.com");
+        user.setPassword(password);
+        user.setKey("key-" + id);
+        user.setTimeCreated(1_700_000_000_000L);
+        return user;
     }
 }

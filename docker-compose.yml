@@ -1,25 +1,78 @@
-version: '3.1'
+name: springbootchat
 
 services:
-
   mongo:
-    image: mongo
-    restart: on-failure
+    image: mongo:8
+    restart: unless-stopped
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
+    stop_grace_period: 20s
+    mem_limit: 512m
     ports:
-      - 27017:27017
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_LOGIN}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWD}
-    volumes: 
-      - ./database/mongodbdata:/data/db
-  
-  spring:
-    image: georgiydemo/spring-mychat-server
-    restart: on-failure
-    ports:
-      - 8080:8080
-    environment:
-      MONGO_DB: ${MONGO_DB}
-      MONGO_URL: ${MONGO_URL}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-chat_root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-chat_root_password}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-SpringBootChat}
+      MONGO_DB: ${MONGO_DB:-SpringBootChat}
+      MONGO_APP_USER: ${MONGO_APP_USER:-chat_app}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:-chat_app_password}
+    volumes:
+      - mongo-data:/data/db
+      - ./docker/mongo-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'db.adminCommand({ping:1}).ok' | grep -q 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 45s
+    mem_limit: 512m
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      MONGO_HOST: mongo
+      MONGO_PORT: 27017
+      MONGO_USER: ${MONGO_APP_USER:-chat_app}
+      MONGO_PASSWORD: ${MONGO_APP_PASSWORD:-chat_app_password}
+      MONGO_DB: ${MONGO_DB:-SpringBootChat}
+      MONGO_AUTH_DB: ${MONGO_DB:-SpringBootChat}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      LONG_POLL_TIMEOUT: ${LONG_POLL_TIMEOUT:-25s}
+      LONG_POLL_INTERVAL: ${LONG_POLL_INTERVAL:-700ms}
+      SPRINGDOC_ENABLED: ${SPRINGDOC_ENABLED:-true}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://localhost:8080/actuator/health | grep -q '\"status\":\"UP\"'",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mongo-data:

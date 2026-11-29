@@ -1,198 +1,224 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.MessageDBEntity;
-import com.demka.demkaserver.entities.database.RoomDBEntity;
-import com.demka.demkaserver.entities.database.UserDBEntity;
-import com.demka.demkaserver.gen.MyDataGenerator;
+import com.demka.demkaserver.entities.Message;
+import com.demka.demkaserver.entities.DeletedMessage;
+import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.User;
+import com.demka.demkaserver.errors.ApiException;
+import com.demka.demkaserver.repos.DeletedMessageRepository;
 import com.demka.demkaserver.repos.MessageRepository;
-import com.demka.demkaserver.utils.TimeUtil;
-import org.junit.Assert;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
-import org.springframework.data.domain.PageRequest;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
-import org.springframework.test.context.junit4.SpringRunner;
 
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * The type Message service test.
- */
-@RunWith(SpringRunner.class)
-@SpringBootTest
-public class MessageServiceTest {
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-    @Autowired
-    private RoomService roomService;
+@ExtendWith(MockitoExtension.class)
+class MessageServiceTest {
 
-    @Autowired
-    private UserService userService;
-
-    @Autowired
-    private MessageService messageService;
-
-    @MockBean
+    @Mock
     private MessageRepository messageRepository;
 
-    /**
-     * Create.
-     */
+    @Mock
+    private DeletedMessageRepository deletedMessageRepository;
+
+    @Mock
+    private RoomService roomService;
+
+    @Mock
+    private MessageClock messageClock;
+
+    @InjectMocks
+    private MessageService messageService;
+
     @Test
-    public void create() {
-        MessageDBEntity testMessage = MyDataGenerator.createdMessageGen(messageService);
-        Assert.assertNotNull(testMessage);
-        Assert.assertNotNull(testMessage.getId());
-        Assert.assertNotNull(testMessage.getUserName());
-        Assert.assertNotNull(testMessage.getUserId());
-        Assert.assertNotNull(testMessage.getText());
-        Assert.assertNotNull(testMessage.getRoomId());
-        Assert.assertNotNull(testMessage.getTimeCreated());
+    void sendCreatesTrimmedMessage() {
+        Room room = room("r1", "u1");
+        User sender = user("u1", "Alice");
+        when(messageRepository.save(any(Message.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(messageClock.next()).thenReturn(2000L);
+
+        Message message = messageService.send(room, sender, "  Hello  ");
+
+        assertThat(message.getRoomId()).isEqualTo("r1");
+        assertThat(message.getUserId()).isEqualTo("u1");
+        assertThat(message.getUserName()).isEqualTo("Alice");
+        assertThat(message.getText()).isEqualTo("Hello");
+        assertThat(message.getTimeCreated()).isEqualTo(2000L);
+        assertThat(message.getId()).isNotBlank();
+        verify(roomService).recordLastMessage(room, message);
     }
 
-    /**
-     * Find.
-     */
     @Test
-    public void find() {
-        MessageDBEntity testMessage = MyDataGenerator.createdMessageGen(messageService);
-        Optional<MessageDBEntity> expected = Optional.of(testMessage);
-        Mockito.doReturn(expected).when(messageRepository).findById(testMessage.getId());
+    void sendRejectsBlankMessage() {
+        assertThatThrownBy(() -> messageService.send(room("r1", "u1"), user("u1", "Alice"), "   "))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("EMPTY_MESSAGE");
 
-        Optional<MessageDBEntity> nullMessageOptional = messageService.find(testMessage.getId() + "1");
-        Assert.assertTrue(nullMessageOptional.isEmpty());
-
-        Optional<MessageDBEntity> checkMessageOptional = messageService.find(testMessage.getId());
-        Assert.assertTrue(checkMessageOptional.isPresent());
-        MessageDBEntity checkMessage = checkMessageOptional.get();
-
-        Assert.assertEquals(testMessage.getId(), checkMessage.getId());
-        Assert.assertEquals(testMessage.getUserName(), checkMessage.getUserName());
-        Assert.assertEquals(testMessage.getUserId(), checkMessage.getUserId());
-        Assert.assertEquals(testMessage.getText(), checkMessage.getText());
-        Assert.assertEquals(testMessage.getRoomId(), checkMessage.getRoomId());
-        Assert.assertEquals(testMessage.getTimeCreated(), checkMessage.getTimeCreated());
+        verify(messageRepository, never()).save(any());
     }
 
-    /**
-     * Find all.
-     */
     @Test
-    public void findAll() {
-        List<MessageDBEntity> testMessagesList = new ArrayList<>();
-        int itemsCount = 10;
-        for (int i = 0; i < itemsCount; i++)
-            testMessagesList.add(MyDataGenerator.createdMessageGen(messageService));
-        Mockito.doReturn(testMessagesList).when(messageRepository).findAll();
-        List<MessageDBEntity> resultList = messageService.findAll();
-        Assert.assertEquals(itemsCount, resultList.size());
+    void historyReturnsMessagesInChronologicalOrder() {
+        Message second = message("m2", "r1", "u1", 2000L);
+        Message first = message("m1", "r1", "u1", 1000L);
+        when(messageRepository.findByRoomIdOrderByTimeCreatedDesc(eq("r1"), any(Pageable.class)))
+                .thenReturn(List.of(second, first));
+
+        List<Message> history = messageService.history(room("r1", "u1"), null, 50);
+
+        assertThat(history).extracting(Message::getId).containsExactly("m1", "m2");
     }
 
-    /**
-     * Delete.
-     */
     @Test
-    public void delete() {
-        MessageDBEntity testMessage = MyDataGenerator.createdMessageGen(messageService);
-        messageService.delete(testMessage);
-        Mockito.verify(messageRepository, Mockito.times(1)).delete(testMessage);
+    void historyUsesBeforeCursorForOlderMessages() {
+        when(messageRepository.findByRoomIdAndTimeCreatedLessThanEqualOrderByTimeCreatedDesc(
+                eq("r1"), eq(5000L), any(Pageable.class)
+        )).thenReturn(List.of(message("m1", "r1", "u1", 4000L)));
+
+        List<Message> history = messageService.history(room("r1", "u1"), 5000L, 50);
+
+        assertThat(history).extracting(Message::getId).containsExactly("m1");
     }
 
-    /**
-     * Update.
-     */
     @Test
-    public void update() {
-        MessageDBEntity oldMessage = MyDataGenerator.createdMessageGen(messageService);
-        MessageDBEntity newMessage = MyDataGenerator.createdMessageGen(messageService);
-        String testMessageId = oldMessage.getId();
-        newMessage.setId(testMessageId);
-        messageService.update(oldMessage, newMessage);
-        Mockito.verify(messageRepository, Mockito.times(1)).delete(oldMessage);
+    void deleteAllowsMessageAuthor() {
+        Message message = message("m1", "r1", "u1", 1000L);
+        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
+        when(roomService.requireMember("r1", "u1")).thenReturn(room("r1", "u2"));
+        when(messageClock.next()).thenReturn(1_700_000_000_000L);
+
+        messageService.delete(user("u1", "Alice"), "m1");
+
+        verify(messageRepository).delete(message);
+        ArgumentCaptor<DeletedMessage> tombstoneCaptor = ArgumentCaptor.forClass(DeletedMessage.class);
+        verify(deletedMessageRepository).save(tombstoneCaptor.capture());
+        assertThat(tombstoneCaptor.getValue().getId()).isEqualTo("m1");
+        assertThat(tombstoneCaptor.getValue().getRoomId()).isEqualTo("r1");
+        assertThat(tombstoneCaptor.getValue().getDeletedAt()).isEqualTo(1_700_000_000_000L);
+        assertThat(tombstoneCaptor.getValue().getDeletedAtDate()).isNotNull();
     }
 
-    /**
-     * Gets last message by user.
-     */
     @Test
-    public void getLastMessageByUser() {
+    void deleteAllowsRoomCreator() {
+        Message message = message("m1", "r1", "u2", 1000L);
+        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
+        when(roomService.requireMember("r1", "u1")).thenReturn(room("r1", "u1"));
 
-        int limit = 10;
-        UserDBEntity testUser = MyDataGenerator.createdUserGen(userService);
-        List<MessageDBEntity> userMessageList = new ArrayList<>();
-        for (int i = 0; i < limit; i++) {
-            MessageDBEntity bufMessage = MyDataGenerator.createdMessageGen(messageService);
-            bufMessage.setUserId(testUser.getId());
-            userMessageList.add(bufMessage);
-        }
-        MessageDBEntity expectedMessage = userMessageList.get(limit - 1);
+        messageService.delete(user("u1", "Alice"), "m1");
 
-        Pageable pageLimit = PageRequest.of(0, 1, Sort.by(Sort.Direction.DESC, "time_created"));
-        List<MessageDBEntity> userMessageList1 = new ArrayList<>();
-        userMessageList1.add(userMessageList.get(limit - 1));
-        Mockito.doReturn(userMessageList, userMessageList1).when(messageRepository).findAllByUser(testUser.getId(), pageLimit);
-        MessageDBEntity messageResult = messageService.getLastMessageByUser(testUser.getId());
-        Assert.assertNull(messageResult);
-        MessageDBEntity messageResult1 = messageService.getLastMessageByUser(testUser.getId());
-        Assert.assertEquals(expectedMessage.getId(), messageResult1.getId());
+        verify(messageRepository).delete(message);
     }
 
-    /**
-     * Find by room.
-     */
     @Test
-    public void findByRoom() {
-        RoomDBEntity testRoom = MyDataGenerator.createdURoomGen(roomService);
-        List<MessageDBEntity> messagesList = new ArrayList<>();
-        int limit = 10;
-        for (int i = 0; i < limit; i++) {
-            MessageDBEntity bufMessage = MyDataGenerator.createdMessageGen(messageService);
-            bufMessage.setRoomId(testRoom.getId());
-            messagesList.add(bufMessage);
-        }
-        Pageable pageLimit = PageRequest.of(0, Integer.MAX_VALUE, Sort.by(Sort.Direction.ASC, "time_created"));
-        Mockito.doReturn(messagesList).when(messageRepository).findAllByRoomId(testRoom.getId(), pageLimit);
-        List<MessageDBEntity> resultList = messageService.findByRoom(testRoom.getId());
-        Assert.assertEquals(messagesList.size(), resultList.size());
+    void deleteRejectsStranger() {
+        Message message = message("m1", "r1", "u2", 1000L);
+        when(messageRepository.findById("m1")).thenReturn(Optional.of(message));
+        when(roomService.requireMember("r1", "u3")).thenReturn(room("r1", "u1"));
+
+        assertThatThrownBy(() -> messageService.delete(user("u3", "Eve"), "m1"))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("FORBIDDEN");
     }
 
-    /**
-     * Gets new messages by rooms.
-     */
     @Test
-    public void getNewMessagesByRooms() {
+    void deleteLastMessageRecalculatesRoomPreview() {
+        Message deleted = message("m2", "r1", "u1", 2000L);
+        Message previous = message("m1", "r1", "u2", 1000L);
+        Room room = room("r1", "u1");
+        room.setLastMessageAt(2000L);
 
-        long myTs = TimeUtil.unixTime();
+        when(messageRepository.findById("m2")).thenReturn(Optional.of(deleted));
+        when(roomService.requireMember("r1", "u1")).thenReturn(room);
+        when(messageRepository.findFirstByRoomIdOrderByTimeCreatedDesc("r1"))
+                .thenReturn(Optional.of(previous));
 
-        RoomDBEntity testRoom1 = MyDataGenerator.createdURoomGen(roomService);
-        RoomDBEntity testRoom2 = MyDataGenerator.createdURoomGen(roomService);
-        RoomDBEntity testRoom3 = MyDataGenerator.createdURoomGen(roomService);
-        List<RoomDBEntity> roomsList = Arrays.asList(testRoom1, testRoom2, testRoom3);
+        messageService.delete(user("u1", "Alice"), "m2");
 
-        List<MessageDBEntity> expectedMessagesList = new ArrayList<>();
-        for (RoomDBEntity currentRoom : roomsList) {
+        verify(messageRepository).delete(deleted);
+        verify(roomService).recordLastMessage(room, previous);
+    }
 
-            List<MessageDBEntity> currentMessagesList = new ArrayList<>();
-            for (int i = 0; i < 10; i++) {
-                MessageDBEntity bufMessage = MyDataGenerator.createdMessageGen(messageService);
-                bufMessage.setRoomId(currentRoom.getId());
-                currentMessagesList.add(bufMessage);
-                expectedMessagesList.add(bufMessage);
-            }
-            Mockito.doReturn(currentMessagesList).when(messageRepository).getNewMessagesByRoom(currentRoom.getId(), myTs);
-        }
+    @Test
+    void deleteLastMessageClearsPreviewWhenRoomIsEmpty() {
+        Message deleted = message("m1", "r1", "u1", 2000L);
+        Room room = room("r1", "u1");
+        room.setLastMessageAt(2000L);
 
-        List<MessageDBEntity> currentMessagesList = messageService.getNewMessagesByRooms(roomsList, myTs);
-        Assert.assertNotNull(currentMessagesList);
-        Assert.assertEquals(expectedMessagesList.size(), currentMessagesList.size());
-        Assert.assertEquals(expectedMessagesList, currentMessagesList);
+        when(messageRepository.findById("m1")).thenReturn(Optional.of(deleted));
+        when(roomService.requireMember("r1", "u1")).thenReturn(room);
+        when(messageRepository.findFirstByRoomIdOrderByTimeCreatedDesc("r1"))
+                .thenReturn(Optional.empty());
 
+        messageService.delete(user("u1", "Alice"), "m1");
+
+        verify(roomService).clearLastMessage("r1", 2000L);
+    }
+
+    @Test
+    void updatesSkipsQueryForEmptyRoomList() {
+        assertThat(messageService.updates(List.of(), 1000L)).isEmpty();
+        verify(messageRepository, never())
+                .findByRoomIdInAndTimeCreatedGreaterThanOrderByTimeCreatedAsc(
+                        any(),
+                        anyLong(),
+                        any(Pageable.class)
+                );
+    }
+
+    @Test
+    void updatesQueriesAllUserRooms() {
+        when(messageRepository.findByRoomIdInAndTimeCreatedGreaterThanOrderByTimeCreatedAsc(
+                any(), eq(1000L), any(Pageable.class)
+        )).thenReturn(List.of(message("m1", "r1", "u1", 2000L)));
+
+        List<Message> updates = messageService.updates(
+                List.of(room("r1", "u1"), room("r2", "u1")),
+                1000L
+        );
+
+        assertThat(updates).extracting(Message::getId).containsExactly("m1");
+    }
+
+    private User user(String id, String name) {
+        User user = new User();
+        user.setId(id);
+        user.setName(name);
+        return user;
+    }
+
+    private Room room(String id, String creatorId) {
+        Room room = new Room();
+        room.setId(id);
+        room.setCreatorId(creatorId);
+        room.setUsers(List.of(creatorId));
+        return room;
+    }
+
+    private Message message(String id, String roomId, String userId, long timeCreated) {
+        Message message = new Message();
+        message.setId(id);
+        message.setRoomId(roomId);
+        message.setUserId(userId);
+        message.setUserName("User " + userId);
+        message.setText("Text " + id);
+        message.setTimeCreated(timeCreated);
+        return message;
     }
 }

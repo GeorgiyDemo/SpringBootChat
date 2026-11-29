@@ -1,158 +1,155 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.RoomDBEntity;
-import com.demka.demkaserver.entities.database.UserDBEntity;
+import com.demka.demkaserver.entities.Message;
+import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.User;
+import com.demka.demkaserver.errors.ApiException;
+import com.demka.demkaserver.repos.MessageRepository;
 import com.demka.demkaserver.repos.RoomRepository;
+import com.demka.demkaserver.repos.UserRepository;
 import com.demka.demkaserver.utils.TimeUtil;
 import com.demka.demkaserver.utils.UUIDUtil;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * Сервис для работы с комнатами
+ * Создание комнат, участники и проверка прав.
  */
 @Service
+@RequiredArgsConstructor
 public class RoomService {
 
-    private final RoomRepository roomRepo;
+    private static final int MAX_MEMBERS = 100;
 
-    /**
-     * Instantiates a new Room service.
-     *
-     * @param roomRepo the room repo
-     */
-    @Autowired
-    public RoomService(RoomRepository roomRepo) {
-        this.roomRepo = roomRepo;
+    private final RoomRepository roomRepository;
+    private final UserRepository userRepository;
+    private final MessageRepository messageRepository;
+
+    public List<Room> listForUser(String userId) {
+        return roomRepository.findByUsersContainingOrderByTimeCreatedDesc(userId);
     }
 
-    /**
-     * Отдаёт список комнат, в которых состоит пользователь
-     *
-     * @param userId - идентификатор пользователя
-     * @return list
-     */
-    public List<RoomDBEntity> findUserRooms(String userId) {
-        return roomRepo.findAllByUser(userId);
-    }
-
-    /**
-     * Поиск комнаты по её id
-     *
-     * @param id - идентификатор комнаты
-     * @return optional
-     */
-    public Optional<RoomDBEntity> find(String id) {
-        return roomRepo.findById(id);
-    }
-
-    /**
-     * Коздание комнаты
-     *
-     * @param creatorId   - идентификатор пользователя-создателя комнаты
-     * @param roomName    - имя комнаты
-     * @param usersBuffer - спосок идентификаторов пользователей-участников комнаты
-     * @return room db entity
-     */
-    public RoomDBEntity create(String creatorId, String roomName, List<String> usersBuffer) {
-
-        //Проверка, чтоб создатель также был в списке пользователей комнаты
-
-        List<String> allUsers = new ArrayList<>(usersBuffer);
-
-        if (!allUsers.contains(creatorId)) {
-            allUsers.add(creatorId);
+    public Room create(User creator, String name, List<String> memberIds) {
+        Set<String> allMemberIds = new LinkedHashSet<>();
+        allMemberIds.add(creator.getId());
+        if (memberIds != null) {
+            allMemberIds.addAll(memberIds);
+        }
+        if (allMemberIds.size() > MAX_MEMBERS) {
+            throw ApiException.badRequest("ROOM_FULL", "В комнате может быть не больше " + MAX_MEMBERS + " участников");
         }
 
-        System.out.println();
+        List<User> foundMembers = userRepository.findByIdIn(allMemberIds);
+        if (foundMembers.size() != allMemberIds.size()) {
+            Set<String> foundIds = new LinkedHashSet<>();
+            foundMembers.forEach(member -> foundIds.add(member.getId()));
+            allMemberIds.removeAll(foundIds);
+            throw ApiException.badRequest(
+                    "USER_NOT_FOUND",
+                    "Пользователи не найдены: " + String.join(", ", allMemberIds)
+            );
+        }
 
-        RoomDBEntity newRoom = new RoomDBEntity();
-        newRoom.setCreatorId(creatorId);
-        newRoom.setName(roomName);
-        newRoom.setUsers(allUsers);
-        newRoom.setId(UUIDUtil.newId());
-        newRoom.setTimeCreated(TimeUtil.unixTime());
+        Room room = new Room();
+        room.setId(UUIDUtil.newId());
+        room.setName(name.trim());
+        room.setCreatorId(creator.getId());
+        room.setUsers(new ArrayList<>(allMemberIds));
+        room.setTimeCreated(TimeUtil.now());
+        return roomRepository.save(room);
+    }
 
-        roomRepo.save(newRoom);
-        return newRoom;
+    public Room requireMember(String roomId, String userId) {
+        Room room = requireRoom(roomId);
+        if (room.getUsers() == null || !room.getUsers().contains(userId)) {
+            throw ApiException.forbidden("Вы не являетесь участником этой комнаты");
+        }
+        return room;
+    }
+
+    public Room requireCreator(String roomId, String userId) {
+        Room room = requireRoom(roomId);
+        if (!room.getCreatorId().equals(userId)) {
+            throw ApiException.forbidden("Это действие доступно только создателю комнаты");
+        }
+        return room;
+    }
+
+    public Room addMember(User requester, String roomId, String userId) {
+        Room room = requireCreator(roomId, requester.getId());
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> ApiException.notFound("USER_NOT_FOUND", "Пользователь не найден"));
+
+        if (room.getUsers().contains(user.getId())) {
+            throw ApiException.conflict("ALREADY_MEMBER", "Пользователь уже состоит в комнате");
+        }
+        if (room.getUsers().size() >= MAX_MEMBERS) {
+            throw ApiException.badRequest("ROOM_FULL", "В комнате уже " + MAX_MEMBERS + " участников");
+        }
+
+        roomRepository.addUser(room.getId(), user.getId());
+        return requireRoom(room.getId());
+    }
+
+    public Room removeMember(User requester, String roomId, String userId) {
+        Room room = requireCreator(roomId, requester.getId());
+
+        if (room.getCreatorId().equals(userId)) {
+            throw ApiException.badRequest("CANNOT_REMOVE_CREATOR", "Нельзя удалить создателя из комнаты");
+        }
+        if (!room.getUsers().contains(userId)) {
+            throw ApiException.notFound("MEMBER_NOT_FOUND", "Пользователь не состоит в комнате");
+        }
+
+        roomRepository.removeUser(room.getId(), userId);
+        return requireRoom(room.getId());
+    }
+
+    public void delete(User requester, String roomId) {
+        Room room = requireCreator(roomId, requester.getId());
+        messageRepository.deleteByRoomId(room.getId());
+        roomRepository.delete(room);
     }
 
     /**
-     * Обновление комнаты
-     *
-     * @param oldObj - старый объект комнаты
-     * @param newObj - новый объект комнаты
+     * Обновляет денормализованное последнее сообщение для списка чатов.
      */
-    public void update(RoomDBEntity oldObj, RoomDBEntity newObj) {
-        roomRepo.delete(oldObj);
-        roomRepo.save(newObj);
+    public void recordLastMessage(Room room, Message message) {
+        roomRepository.updateLastMessage(
+                room.getId(),
+                message.getTimeCreated(),
+                message.getText(),
+                message.getUserName()
+        );
     }
 
-    /**
-     * Удаление комнаты по её объекту
-     *
-     * @param room - объект комнаты
-     */
-    public void delete(RoomDBEntity room) {
-        roomRepo.delete(room);
+    public void clearLastMessage(String roomId, Long expectedLastMessageAt) {
+        roomRepository.clearLastMessage(roomId, expectedLastMessageAt);
     }
 
-    /**
-     * Поиск всех комнат
-     *
-     * @return list
-     */
-    public List<RoomDBEntity> findAll() {
-        return roomRepo.findAll();
+    public List<User> listMembers(Room room) {
+        Map<String, User> membersById = new LinkedHashMap<>();
+        userRepository.findByIdIn(room.getUsers()).forEach(user -> membersById.put(user.getId(), user));
+
+        List<User> result = new ArrayList<>();
+        for (String userId : room.getUsers()) {
+            User member = membersById.get(userId);
+            if (member != null) {
+                result.add(member);
+            }
+        }
+        return result;
     }
 
-    /**
-     * Удаление пользователя из комнаты
-     *
-     * @param room   - объект комнаты
-     * @param userId - объект пользователя для удаления
-     */
-    public void removeUser(RoomDBEntity room, String userId) {
-        room.getUsers().remove(userId);
-        roomRepo.save(room);
-    }
-
-    /**
-     * Удаление пользователя из комнаты
-     *
-     * @param room - объект комнаты
-     * @param user - объект пользователя для удаления
-     */
-    public void removeUser(RoomDBEntity room, UserDBEntity user) {
-        String userId = user.getId();
-        room.getUsers().remove(userId);
-        roomRepo.save(room);
-    }
-
-    /**
-     * Добавление пользователя в комнату
-     *
-     * @param room   - объект комнаты
-     * @param userId - идентификатор пользователя для добавления
-     */
-    public void addUser(RoomDBEntity room, String userId) {
-        room.getUsers().add(userId);
-        roomRepo.save(room);
-    }
-
-    /**
-     * Добавление пользователя в комнату
-     *
-     * @param room - объект комнаты
-     * @param user - объект пользователя для добавления
-     */
-    public void addUser(RoomDBEntity room, UserDBEntity user) {
-        String userId = user.getId();
-        room.getUsers().add(userId);
-        roomRepo.save(room);
+    private Room requireRoom(String roomId) {
+        return roomRepository.findById(roomId)
+                .orElseThrow(() -> ApiException.notFound("ROOM_NOT_FOUND", "Комната не найдена"));
     }
 }

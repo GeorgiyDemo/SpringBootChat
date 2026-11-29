@@ -1,189 +1,171 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.UserDBEntity;
-import com.demka.demkaserver.entities.request.UpdatePasswordEntity;
+import com.demka.demkaserver.dto.RegisterRequest;
+import com.demka.demkaserver.entities.User;
+import com.demka.demkaserver.errors.ApiException;
 import com.demka.demkaserver.repos.UserRepository;
+import com.demka.demkaserver.security.PasswordService;
 import com.demka.demkaserver.utils.TimeUtil;
 import com.demka.demkaserver.utils.UUIDUtil;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Сервис для работы с пользователями
+ * Регистрация, вход, поиск пользователей и смена пароля.
  */
 @Service
+@RequiredArgsConstructor
 public class UserService {
 
-    private final UserRepository userRepo;
+    private static final int SEARCH_LIMIT = 50;
 
-    /**
-     * Instantiates a new User service.
-     *
-     * @param userRepo the user repo
-     */
-    @Autowired
-    public UserService(UserRepository userRepo) {
-        this.userRepo = userRepo;
-    }
+    private final UserRepository userRepository;
+    private final PasswordService passwordService;
 
-    /**
-     * Обновление пароля пользователя
-     *
-     * @param user    - объект пользователя
-     * @param newData - объект обновления пароля (да, объект)
-     */
-    public void update(UserDBEntity user, UpdatePasswordEntity newData) {
-        user.setPassword(newData.getNewPassword());
-        userRepo.save(user);
-    }
+    public User register(RegisterRequest request) {
+        String login = normalizeLogin(request.login());
+        String name = request.name().trim();
 
-    /**
-     * Поиск пользователя по его id
-     *
-     * @param id - идентификатор пользователя
-     * @return optional
-     */
-    public Optional<UserDBEntity> find(String id) {
-        return userRepo.findById(id);
-    }
-
-    /**
-     * Поиск пользователя по мастер-ключу и e-mail
-     * Используется при восстановлении пароля
-     *
-     * @param masterKey - мастер-ключ пользователя
-     * @param login     - логин пользоваетля
-     * @return optional
-     */
-    public Optional<UserDBEntity> findByMasterKeyAndEmail(String masterKey, String login) {
-        return userRepo.findByMasterKeyAndEmail(masterKey, login);
-    }
-
-    /**
-     * Проверка на авторизацию пользователя по паре логин/пароль
-     *
-     * @param login    - логин пользователя
-     * @param password - пароль пользователя
-     * @return user db entity
-     */
-    public UserDBEntity checkAuth(String login, String password) {
-        Optional<UserDBEntity> result = userRepo.checkUserAuth(login, password);
-        return result.orElse(null);
-    }
-
-    /**
-     * Проверка на авторизацию пользователя по ключу API
-     *
-     * @param key - ключ API пользователя
-     * @return user db entity
-     */
-    public UserDBEntity checkAuth(String key) {
-        Optional<UserDBEntity> result = userRepo.checkUserKey(key);
-        return result.orElse(null);
-    }
-
-    /**
-     * Создание/регистрация пользователя в системе
-     *
-     * @param login          - логин пользователя (e-mail)
-     * @param password       - пароль пользоваетля
-     * @param username       - ник пользователя (не путать с логином)
-     * @param masterPassword - мастер-ключ пользователя. Нужен для восстановления пароля.
-     * @return user db entity
-     */
-    public UserDBEntity create(String login, String password, String username, String masterPassword) {
-
-        //Проверяем на то, не зарегался ли уже пользователь с таким email или именем
-        if ((userRepo.findByLogin(login).isPresent()) || (userRepo.findByName(username).isPresent())) {
-            return null;
+        if (request.password().equals(request.masterKey())) {
+            throw ApiException.badRequest("SAME_SECRETS", "Пароль и мастер-ключ не должны совпадать");
+        }
+        if (userRepository.existsByLogin(login)) {
+            throw ApiException.conflict("LOGIN_TAKEN", "Пользователь с таким e-mail уже существует");
+        }
+        if (userRepository.existsByName(name)) {
+            throw ApiException.conflict("NAME_TAKEN", "Пользователь с таким ником уже существует");
         }
 
-        UserDBEntity newUser = new UserDBEntity();
+        User user = new User();
+        user.setId(UUIDUtil.newId());
+        user.setLogin(login);
+        user.setName(name);
+        user.setPassword(passwordService.encode(request.password()));
+        user.setMasterKey(passwordService.encode(request.masterKey()));
+        user.setKey(UUIDUtil.newKey());
+        user.setTimeCreated(TimeUtil.now());
 
-        newUser.setLogin(login);
-        newUser.setPassword(password);
-        newUser.setMasterKey(masterPassword);
-        newUser.setName(username);
-
-        newUser.setKey(UUIDUtil.newKey());
-        newUser.setTimeCreated(TimeUtil.unixTime());
-        newUser.setId(UUIDUtil.newId());
-
-        userRepo.save(newUser);
-        return newUser;
+        try {
+            return userRepository.save(user);
+        } catch (DuplicateKeyException exception) {
+            throw ApiException.conflict("USER_ALREADY_EXISTS", "Пользователь с таким e-mail или ником уже существует");
+        }
     }
 
-    /**
-     * Поиск пользователя по ключу API
-     *
-     * @param key - ключ API пользователя
-     * @return optional
-     */
-    public Optional<UserDBEntity> findByKey(String key) {
-        return userRepo.checkUserKey(key);
-    }
-
-    /**
-     * Поиск пользователей в системе. Используется при создании комнаты и выборе её участников
-     *
-     * @param name           - паттерн имени пользователя
-     * @param limit          - лимит найденный пользователей
-     * @param currentUserKey - ключ API пользователя, осуществляющего поиск
-     * @return list
-     */
-    public List<UserDBEntity> searchUsers(String name, Integer limit, String currentUserKey) {
-
-        List<UserDBEntity> bufList = new ArrayList<>();
-        List<UserDBEntity> resultList = new ArrayList<>();
-        Pageable pageLimit = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "time_created"));
-
-        if (name != null) {
-            bufList.addAll(userRepo.findAllByNameLimit("" + name, pageLimit));
-        } else {
-            bufList.addAll(userRepo.findAllLimit(pageLimit));
+    public User authenticate(String login, String password) {
+        Optional<User> userOptional = userRepository.findByLogin(normalizeLogin(login));
+        if (userOptional.isEmpty()) {
+            passwordService.simulatePasswordCheck(password);
+            throw invalidCredentials();
         }
 
-        //Выкидываем самого пользователя, который запросил данные (чтоб не отображать ему самого себя)
-        for (UserDBEntity item : bufList) {
-            if (!item.getKey().equals(currentUserKey)) {
-                resultList.add(item);
-            }
+        User user = userOptional.get();
+        if (!passwordService.matchesPassword(password, user.getPassword())) {
+            throw invalidCredentials();
         }
-        return resultList;
+
+        // Прозрачно обновляем старый SHA-256 до BCrypt.
+        if (passwordService.needsUpgrade(user.getPassword())) {
+            userRepository.updatePassword(user.getId(), passwordService.encode(password));
+            user = requireById(user.getId());
+        }
+        return user;
     }
 
-    /**
-     * Проверка на существование ключа API пользователя
-     *
-     * @param key - ключ API пользователя
-     * @return boolean
-     */
-    public boolean checkUserKey(String key) {
-        return userRepo.checkUserKey(key).isPresent();
+    public User resetPassword(String login, String masterKey, String newPassword) {
+        Optional<User> userOptional = userRepository.findByLogin(normalizeLogin(login));
+        if (userOptional.isEmpty()) {
+            passwordService.simulatePasswordCheck(masterKey);
+            throw resetFailed();
+        }
+        User user = userOptional.get();
+
+        if (!passwordService.matchesMasterKey(masterKey, user.getMasterKey())) {
+            throw resetFailed();
+        }
+        if (newPassword.equals(masterKey)) {
+            throw ApiException.badRequest("SAME_SECRETS", "Пароль и мастер-ключ не должны совпадать");
+        }
+
+        String encodedMasterKey = passwordService.needsUpgrade(user.getMasterKey())
+                ? passwordService.encode(masterKey)
+                : user.getMasterKey();
+
+        userRepository.updateCredentials(
+                user.getId(),
+                passwordService.encode(newPassword),
+                encodedMasterKey,
+                UUIDUtil.newKey()
+        );
+        return requireById(user.getId());
     }
 
-    /**
-     * Удаление пользователя по его объекту
-     *
-     * @param item - объект пользователя
-     */
-    public void delete(UserDBEntity item) {
-        userRepo.delete(item);
+    public Optional<User> findByKey(String key) {
+        if (key == null || key.isBlank()) {
+            return Optional.empty();
+        }
+        return userRepository.findByKey(key);
     }
 
-    /**
-     * Поиск всех пользователей в коллекции
-     *
-     * @return list
-     */
-    public List<UserDBEntity> findAll() {
-        return userRepo.findAll();
+    public User requireById(String id) {
+        return userRepository.findById(id)
+                .orElseThrow(() -> ApiException.notFound("USER_NOT_FOUND", "Пользователь не найден"));
+    }
+
+    public void rotateKey(String userId) {
+        userRepository.updateKey(userId, UUIDUtil.newKey());
+    }
+
+    public List<User> findAllByIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return userRepository.findByIdIn(ids);
+    }
+
+    public List<User> search(String query, String currentUserId) {
+        if (query == null || query.isBlank()) {
+            return userRepository.findByIdNotOrderByNameAsc(
+                    currentUserId,
+                    PageRequest.of(0, SEARCH_LIMIT)
+            );
+        }
+        String normalizedQuery = query.trim();
+        if (normalizedQuery.length() > 64) {
+            normalizedQuery = normalizedQuery.substring(0, 64);
+        }
+        return userRepository.findByIdNotAndNameContainingIgnoreCase(
+                currentUserId,
+                normalizedQuery,
+                PageRequest.of(0, SEARCH_LIMIT, Sort.by(Sort.Direction.ASC, "name"))
+        );
+    }
+
+    private String normalizeLogin(String login) {
+        return login == null ? "" : login.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private ApiException invalidCredentials() {
+        return new ApiException(
+                HttpStatus.UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+                "Неверный e-mail или пароль"
+        );
+    }
+
+    private ApiException resetFailed() {
+        return ApiException.badRequest(
+                "RESET_FAILED",
+                "Не удалось сменить пароль: проверьте e-mail и мастер-ключ"
+        );
     }
 }

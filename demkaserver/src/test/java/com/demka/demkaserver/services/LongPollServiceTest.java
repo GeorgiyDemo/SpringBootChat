@@ -1,153 +1,118 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.LongPollDBEntity;
-import com.demka.demkaserver.gen.MyDataGenerator;
-import com.demka.demkaserver.repos.LongPollRepository;
-import org.junit.Assert;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
-import org.springframework.test.context.junit4.SpringRunner;
+import com.demka.demkaserver.config.AppProperties;
+import com.demka.demkaserver.entities.DeletedMessage;
+import com.demka.demkaserver.entities.Message;
+import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.User;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
-import java.util.Optional;
 
-/**
- * The type Long poll service test.
- */
-@RunWith(SpringRunner.class)
-@SpringBootTest
-public class LongPollServiceTest {
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 
-    @Autowired
+@ExtendWith(MockitoExtension.class)
+class LongPollServiceTest {
+
+    @Mock
+    private RoomService roomService;
+
+    @Mock
+    private MessageService messageService;
+
     private LongPollService longPollService;
 
-    @MockBean
-    private LongPollRepository longPollRepository;
-
-    /**
-     * Create.
-     */
-    @Test
-    public void create() {
-        LongPollDBEntity testLongPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        Assert.assertNotNull(testLongPoll);
-        Assert.assertNotNull(testLongPoll.getId());
-        Assert.assertNotNull(testLongPoll.getTs());
-        Assert.assertNotNull(testLongPoll.getKey());
-        Assert.assertNotNull(testLongPoll.getUrl());
-        Assert.assertNotNull(testLongPoll.getUserId());
+    @BeforeEach
+    void setUp() {
+        AppProperties properties = new AppProperties();
+        properties.getLongPoll().setTimeout(Duration.ofMillis(150));
+        properties.getLongPoll().setInterval(Duration.ofMillis(10));
+        longPollService = new LongPollService(roomService, messageService, properties);
     }
 
-    /**
-     * Find.
-     */
     @Test
-    public void find() {
-        LongPollDBEntity testLongPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        String longPollUrl = testLongPoll.getUrl();
-        Optional<LongPollDBEntity> longPollRequestOptional = Optional.of(testLongPoll);
-        Mockito.doReturn(longPollRequestOptional).when(longPollRepository).findById(longPollUrl);
-        Optional<LongPollDBEntity> longPollResultOptional = longPollService.find(longPollUrl);
-        Assert.assertTrue(longPollResultOptional.isPresent());
-        LongPollDBEntity longPollResult = longPollResultOptional.get();
-        Assert.assertEquals(testLongPoll.getId(), longPollResult.getId());
-        Assert.assertEquals(testLongPoll.getTs(), longPollResult.getTs());
-        Assert.assertEquals(testLongPoll.getKey(), longPollResult.getKey());
-        Assert.assertEquals(testLongPoll.getUrl(), longPollResult.getUrl());
-        Assert.assertEquals(testLongPoll.getUserId(), longPollResult.getUserId());
+    void returnsNewMessagesImmediately() {
+        User user = user("u1");
+        Room room = room("r1");
+        Message message = message("m1", 2000L);
+        when(roomService.listForUser("u1")).thenReturn(List.of(room));
+        when(messageService.updates(List.of(room), 1000L)).thenReturn(List.of(message));
+        when(messageService.deletions(List.of(room), 1000L)).thenReturn(List.of());
+
+        LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
+
+        assertThat(updates.messages()).containsExactly(message);
+        assertThat(updates.deletedMessageIds()).isEmpty();
+        assertThat(updates.ts()).isEqualTo(2000L);
     }
 
-    /**
-     * Find by url.
-     */
     @Test
-    public void findByUrl() {
-        LongPollDBEntity testLongPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        String longPollUrl = testLongPoll.getUrl();
-        Optional<LongPollDBEntity> longPollRequestOptional = Optional.of(testLongPoll);
-        Mockito.doReturn(longPollRequestOptional).when(longPollRepository).findByUrl(longPollUrl);
-        Optional<LongPollDBEntity> longPollResultOptional = longPollService.findByUrl(longPollUrl);
-        Assert.assertTrue(longPollResultOptional.isPresent());
-        LongPollDBEntity longPollResult = longPollResultOptional.get();
-        Assert.assertEquals(testLongPoll.getId(), longPollResult.getId());
-        Assert.assertEquals(testLongPoll.getTs(), longPollResult.getTs());
-        Assert.assertEquals(testLongPoll.getKey(), longPollResult.getKey());
-        Assert.assertEquals(testLongPoll.getUrl(), longPollResult.getUrl());
-        Assert.assertEquals(testLongPoll.getUserId(), longPollResult.getUserId());
+    void returnsDeletedMessagesAndAdvancesCursor() {
+        User user = user("u1");
+        Room room = room("r1");
+        DeletedMessage deletion = new DeletedMessage();
+        deletion.setId("m1");
+        deletion.setRoomId("r1");
+        deletion.setDeletedAt(1500L);
+
+        when(roomService.listForUser("u1")).thenReturn(List.of(room));
+        when(messageService.updates(List.of(room), 1000L)).thenReturn(List.of());
+        when(messageService.deletions(List.of(room), 1000L)).thenReturn(List.of(deletion));
+
+        LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
+
+        assertThat(updates.messages()).isEmpty();
+        assertThat(updates.deletedMessageIds()).containsExactly("m1");
+        assertThat(updates.ts()).isEqualTo(1500L);
     }
 
-    /**
-     * Delete.
-     */
     @Test
-    public void delete() {
-        LongPollDBEntity testLongPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        longPollService.delete(testLongPoll.getId());
-        Mockito.verify(longPollRepository, Mockito.times(1)).deleteById(testLongPoll.getId());
+    void returnsSameCursorOnTimeout() {
+        User user = user("u1");
+        Room room = room("r1");
+        when(roomService.listForUser("u1")).thenReturn(List.of(room));
+        when(messageService.updates(eq(List.of(room)), eq(1000L))).thenReturn(List.of());
+        when(messageService.deletions(eq(List.of(room)), eq(1000L))).thenReturn(List.of());
+
+        LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
+
+        assertThat(updates.messages()).isEmpty();
+        assertThat(updates.deletedMessageIds()).isEmpty();
+        assertThat(updates.ts()).isEqualTo(1000L);
     }
 
-    /**
-     * Delete all.
-     */
     @Test
-    public void deleteAll() {
-        longPollService.deleteAll();
-        Mockito.verify(longPollRepository, Mockito.times(2)).deleteAll();
+    void returnsServerTimeForInitialRequest() {
+        LongPollService.Updates updates = longPollService.waitForUpdates(user("u1"), 0);
+
+        assertThat(updates.messages()).isEmpty();
+        assertThat(updates.deletedMessageIds()).isEmpty();
+        assertThat(updates.ts()).isPositive();
     }
 
-    /**
-     * Find by key and url.
-     */
-    @Test
-    public void findByKeyAndUrl() {
-        LongPollDBEntity testLongPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        Optional<LongPollDBEntity> longPollRequestOptional = Optional.of(testLongPoll);
-        String key = testLongPoll.getKey();
-        String url = testLongPoll.getUrl();
-        Mockito.doReturn(longPollRequestOptional).when(longPollRepository).findByKeyAndUrl(key, url);
-        Assert.assertTrue(longPollService.findByKeyAndUrl(key, url + "1").isEmpty());
-        Assert.assertTrue(longPollService.findByKeyAndUrl(key + "1", url).isEmpty());
-        Assert.assertTrue(longPollService.findByKeyAndUrl(key + "1", url + "1").isEmpty());
-        Optional<LongPollDBEntity> longPollResultOptional = longPollService.findByKeyAndUrl(key, url);
-        Assert.assertTrue(longPollResultOptional.isPresent());
-        LongPollDBEntity longPollResult = longPollResultOptional.get();
-        Assert.assertNotNull(longPollResult);
-        Assert.assertEquals(testLongPoll.getId(), longPollResult.getId());
-        Assert.assertEquals(testLongPoll.getTs(), longPollResult.getTs());
-        Assert.assertEquals(testLongPoll.getKey(), longPollResult.getKey());
-        Assert.assertEquals(testLongPoll.getUrl(), longPollResult.getUrl());
-        Assert.assertEquals(testLongPoll.getUserId(), longPollResult.getUserId());
+    private User user(String id) {
+        User user = new User();
+        user.setId(id);
+        return user;
     }
 
-    /**
-     * Find all.
-     */
-    @Test
-    public void findAll() {
-        List<LongPollDBEntity> longPollsTestList = new ArrayList<>();
-        int length = 10;
-        for (int i = 0; i < length; i++)
-            longPollsTestList.add(MyDataGenerator.createdLongPollGen(longPollService));
-
-        Mockito.doReturn(longPollsTestList).when(longPollRepository).findAll();
-        List<LongPollDBEntity> longPollsResultList = longPollService.findAll();
-        Assert.assertEquals(length, longPollsResultList.size());
-        Assert.assertEquals(longPollsTestList, longPollsResultList);
+    private Room room(String id) {
+        Room room = new Room();
+        room.setId(id);
+        return room;
     }
 
-    /**
-     * Update.
-     */
-    @Test
-    public void update() {
-        LongPollDBEntity oldPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        LongPollDBEntity newPoll = MyDataGenerator.createdLongPollGen(longPollService);
-        longPollService.update(oldPoll, newPoll);
-        Mockito.verify(longPollRepository, Mockito.times(1)).delete(oldPoll);
+    private Message message(String id, long timeCreated) {
+        Message message = new Message();
+        message.setId(id);
+        message.setTimeCreated(timeCreated);
+        return message;
     }
 }
