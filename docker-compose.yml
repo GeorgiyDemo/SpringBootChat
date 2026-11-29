@@ -2,7 +2,7 @@ name: springbootchat
 
 services:
   mongo:
-    image: mongo:8
+    image: mongo:9
     restart: unless-stopped
     command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
     stop_grace_period: 20s
