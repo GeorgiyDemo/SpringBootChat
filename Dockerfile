@@ -19,7 +19,7 @@ COPY --from=web /app/web/dist ./src/main/resources/static
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -Dmaven.test.skip=true package
 
 # 3. Минимальный runtime
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 LABEL org.opencontainers.image.title="SpringBootChat" \
       org.opencontainers.image.description="Long polling chat on Spring Boot and React" \
       org.opencontainers.image.source="https://github.com/GeorgiyDemo/SpringBootChat"
