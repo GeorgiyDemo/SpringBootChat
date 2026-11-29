@@ -1,31 +1,35 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "../api";
-import type { Session } from "../types";
-
-const TOKEN_KEY = "sbc.token";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, clearTokens, getAccessToken, hasRefreshToken, setTokens } from "../api";
+import type { AuthResponse, Session } from "../types";
 
 export function useAuth() {
   const [session, setSession] = useState<Session | null>(null);
   const [restoring, setRestoring] = useState(true);
+  const sessionVersion = useRef(0);
 
   useEffect(() => {
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (!token) {
+    const token = getAccessToken();
+    if (!token && !hasRefreshToken()) {
       setRestoring(false);
       return;
     }
 
     let cancelled = false;
     api
-      .me(token)
+      .me(token ?? undefined)
       .then((user) => {
-        if (!cancelled) {
-          setSession({ token, user });
+        const currentToken = getAccessToken();
+        if (!cancelled && currentToken) {
+          setSession({ token: currentToken, user });
         }
       })
       .catch((error) => {
-        if (!cancelled && error instanceof ApiError && error.status === 401) {
-          localStorage.removeItem(TOKEN_KEY);
+        if (
+          !cancelled &&
+          error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)
+        ) {
+          clearTokens();
         }
       })
       .finally(() => {
@@ -39,40 +43,53 @@ export function useAuth() {
     };
   }, []);
 
-  const applySession = useCallback((token: string, user: Session["user"]) => {
-    localStorage.setItem(TOKEN_KEY, token);
-    setSession({ token, user });
-  }, []);
-
-  const clearSession = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem("sbc.room");
-    setSession(null);
+  const applySession = useCallback((response: AuthResponse) => {
+    sessionVersion.current += 1;
+    setTokens(response);
+    setSession({ token: response.token, user: response.user });
   }, []);
 
   const login = useCallback(
     async (loginValue: string, password: string) => {
-      const response = await api.login(loginValue, password);
-      applySession(response.token, response.user);
+      applySession(await api.login(loginValue, password));
     },
     [applySession],
   );
 
   const register = useCallback(
     async (name: string, loginValue: string, password: string, masterKey: string) => {
-      const response = await api.register(name, loginValue, password, masterKey);
-      applySession(response.token, response.user);
+      applySession(await api.register(name, loginValue, password, masterKey));
     },
     [applySession],
   );
 
+  const clearSession = useCallback(() => {
+    sessionVersion.current += 1;
+    clearTokens();
+    localStorage.removeItem("sbc.room");
+    setSession(null);
+  }, []);
+
   const logout = useCallback(() => {
-    const token = session?.token;
-    clearSession();
-    if (token) {
-      void api.logout(token).catch(() => undefined);
+    if (!getAccessToken() && !hasRefreshToken()) {
+      clearSession();
+      return;
     }
-  }, [session?.token, clearSession]);
+
+    const version = sessionVersion.current + 1;
+    sessionVersion.current = version;
+    setSession(null);
+    localStorage.removeItem("sbc.room");
+
+    void api
+      .logout()
+      .catch(() => undefined)
+      .finally(() => {
+        if (sessionVersion.current === version) {
+          clearTokens();
+        }
+      });
+  }, [clearSession]);
 
   return {
     session,

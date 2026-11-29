@@ -4,7 +4,10 @@ import com.demka.demkaserver.dto.RegisterRequest;
 import com.demka.demkaserver.entities.User;
 import com.demka.demkaserver.errors.ApiException;
 import com.demka.demkaserver.repos.UserRepository;
+import com.demka.demkaserver.security.AuthSession;
 import com.demka.demkaserver.security.PasswordService;
+import com.demka.demkaserver.security.SessionTokens;
+import com.demka.demkaserver.security.TokenService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -31,6 +34,9 @@ class UserServiceTest {
 
     @Mock
     private PasswordService passwordService;
+
+    @Mock
+    private TokenService tokenService;
 
     @InjectMocks
     private UserService userService;
@@ -157,6 +163,7 @@ class UserServiceTest {
         when(passwordService.encode("new-password")).thenReturn("new-bcrypt");
         when(passwordService.encode("master-key-123")).thenReturn("new-master-bcrypt");
         when(userRepository.findById("u1")).thenReturn(Optional.of(updated));
+        when(tokenService.invalidated()).thenReturn(new SessionTokens("invalid-access", "invalid-refresh", 0L, "invalid-hash", 0L));
 
         User result = userService.resetPassword("test@example.com", "master-key-123", "new-password");
 
@@ -171,6 +178,61 @@ class UserServiceTest {
                 keyCaptor.capture()
         );
         assertThat(keyCaptor.getValue()).isNotBlank().isNotEqualTo("key-u1");
+        verify(userRepository).updateSession("u1", "invalid-access", 0L, "invalid-hash", 0L);
+    }
+
+    @Test
+    void startSessionIssuesAndPersistsTokens() {
+        User user = user("u1", "bcrypt-password");
+        SessionTokens tokens = new SessionTokens("access", "refresh", 1000L, "hash", 2000L);
+        when(tokenService.issue()).thenReturn(tokens);
+
+        AuthSession session = userService.startSession(user);
+
+        assertThat(session.user()).isSameAs(user);
+        assertThat(session.tokens()).isEqualTo(tokens);
+        verify(userRepository).updateSession("u1", "access", 1000L, "hash", 2000L);
+    }
+
+    @Test
+    void refreshSessionRotatesTokens() {
+        User user = user("u1", "bcrypt-password");
+        user.setRefreshExpiresAt(2000L);
+        SessionTokens tokens = new SessionTokens("new-access", "new-refresh", 3000L, "new-hash", 4000L);
+        when(tokenService.hash("refresh")).thenReturn("hash");
+        when(userRepository.findByRefreshTokenHash("hash")).thenReturn(Optional.of(user));
+        when(tokenService.isRefreshExpired(user)).thenReturn(false);
+        when(tokenService.issue()).thenReturn(tokens);
+
+        AuthSession session = userService.refreshSession("refresh");
+
+        assertThat(session.tokens()).isEqualTo(tokens);
+        verify(userRepository).updateSession("u1", "new-access", 3000L, "new-hash", 4000L);
+    }
+
+    @Test
+    void refreshSessionRejectsExpiredToken() {
+        User user = user("u1", "bcrypt-password");
+        when(tokenService.hash("refresh")).thenReturn("hash");
+        when(userRepository.findByRefreshTokenHash("hash")).thenReturn(Optional.of(user));
+        when(tokenService.isRefreshExpired(user)).thenReturn(true);
+
+        assertThatThrownBy(() -> userService.refreshSession("refresh"))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("REFRESH_TOKEN_INVALID");
+    }
+
+    @Test
+    void requireByKeyRejectsExpiredAccessToken() {
+        User user = user("u1", "bcrypt-password");
+        when(userRepository.findByKey("access")).thenReturn(Optional.of(user));
+        when(tokenService.isAccessExpired(user)).thenReturn(true);
+
+        assertThatThrownBy(() -> userService.requireByKey("access"))
+                .isInstanceOf(ApiException.class)
+                .extracting(exception -> ((ApiException) exception).getCode())
+                .isEqualTo("TOKEN_EXPIRED");
     }
 
     private User user(String id, String password) {

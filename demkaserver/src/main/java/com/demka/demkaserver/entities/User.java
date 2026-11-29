@@ -33,6 +33,16 @@ public class User implements Timestamped {
     @Indexed(unique = true)
     private String key;
 
+    @Field("key_expires_at")
+    private Long keyExpiresAt;
+
+    @Indexed(unique = true, sparse = true)
+    @Field("refresh_token_hash")
+    private String refreshTokenHash;
+
+    @Field("refresh_expires_at")
+    private Long refreshExpiresAt;
+
     /** BCrypt-хеш мастер-ключа. У старых пользователей может лежать открытый текст. */
     @Field("master_key")
     private String masterKey;

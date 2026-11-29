@@ -37,6 +37,9 @@ class RoomServiceTest {
     @Mock
     private MessageRepository messageRepository;
 
+    @Mock
+    private RoomEventService roomEventService;
+
     @InjectMocks
     private RoomService roomService;
 
@@ -55,6 +58,7 @@ class RoomServiceTest {
         assertThat(room.getUsers()).containsExactly("u1", "u2");
         assertThat(room.getId()).isNotBlank();
         assertThat(room.getTimeCreated()).isPositive();
+        verify(roomEventService).memberAdded(room, "u2");
     }
 
     @Test
@@ -114,6 +118,7 @@ class RoomServiceTest {
 
         verify(messageRepository).deleteByRoomId(eq("r1"));
         verify(roomRepository).delete(room);
+        verify(roomEventService).roomDeleted(room);
     }
 
     @Test
@@ -132,6 +137,7 @@ class RoomServiceTest {
 
         assertThat(result.getUsers()).containsExactly("u1", "u2");
         verify(roomRepository).addUser("r1", "u2");
+        verify(roomEventService).memberAdded(after, "u2");
         verify(roomRepository, never()).save(any(Room.class));
     }
 
@@ -149,6 +155,7 @@ class RoomServiceTest {
 
         assertThat(result.getUsers()).containsExactly("u1");
         verify(roomRepository).removeUser("r1", "u2");
+        verify(roomEventService).memberRemoved(after, "u2");
         verify(roomRepository, never()).save(any(Room.class));
     }
 

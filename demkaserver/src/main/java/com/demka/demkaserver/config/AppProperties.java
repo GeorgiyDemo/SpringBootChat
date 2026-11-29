@@ -17,6 +17,7 @@ public class AppProperties {
 
     private Cors cors = new Cors();
     private LongPoll longPoll = new LongPoll();
+    private Auth auth = new Auth();
 
     @Getter
     @Setter
@@ -29,5 +30,12 @@ public class AppProperties {
     public static class LongPoll {
         private Duration timeout = Duration.ofSeconds(25);
         private Duration interval = Duration.ofMillis(700);
+    }
+
+    @Getter
+    @Setter
+    public static class Auth {
+        private Duration accessTokenTtl = Duration.ofHours(12);
+        private Duration refreshTokenTtl = Duration.ofDays(30);
     }
 }

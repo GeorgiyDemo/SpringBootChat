@@ -45,6 +45,9 @@ app:
   long-poll:
     timeout: ${LONG_POLL_TIMEOUT:25s}
     interval: ${LONG_POLL_INTERVAL:700ms}
+  auth:
+    access-token-ttl: ${ACCESS_TOKEN_TTL:12h}
+    refresh-token-ttl: ${REFRESH_TOKEN_TTL:30d}
 
 springdoc:
   api-docs:
