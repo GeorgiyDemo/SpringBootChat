@@ -1,0 +1,14 @@
+* text=auto
+
+*.sh text eol=lf
+mvnw text eol=lf
+*.cmd text eol=crlf
+Dockerfile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+.env.example text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.docx binary

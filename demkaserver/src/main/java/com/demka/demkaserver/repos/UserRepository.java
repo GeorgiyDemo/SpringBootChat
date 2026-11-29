@@ -1,82 +1,47 @@
 package com.demka.demkaserver.repos;
 
-import com.demka.demkaserver.entities.database.UserDBEntity;
+import com.demka.demkaserver.entities.User;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
 import org.springframework.data.mongodb.repository.Query;
+import org.springframework.data.mongodb.repository.Update;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * Интерфейс MongoRepository для работы c коллекцией пользователей
+ * Репозиторий пользователей.
  */
-public interface UserRepository extends MongoRepository<UserDBEntity, String> {
+public interface UserRepository extends MongoRepository<User, String> {
 
+    Optional<User> findByLogin(String login);
 
-    /**
-     * Check user key optional.
-     *
-     * @param key the key
-     * @return the optional
-     */
-    @Query("{ 'key' : ?0}")
-    Optional<UserDBEntity> checkUserKey(String key);
+    Optional<User> findByKey(String key);
 
-    /**
-     * Check user auth optional.
-     *
-     * @param login    the login
-     * @param password the password
-     * @return the optional
-     */
-    @Query("{ 'login' : ?0, 'password' : ?1}")
-    Optional<UserDBEntity> checkUserAuth(String login, String password);
+    boolean existsByLogin(String login);
 
-    /**
-     * Find by login optional.
-     *
-     * @param login the login
-     * @return the optional
-     */
-    @Query("{ 'login' : ?0}")
-    Optional<UserDBEntity> findByLogin(String login);
+    boolean existsByName(String name);
+
+    List<User> findByIdIn(Collection<String> ids);
+
+    List<User> findByIdNotOrderByNameAsc(String id, Pageable pageable);
+
+    List<User> findByIdNotAndNameContainingIgnoreCase(String id, String name, Pageable pageable);
+
+    @Query("{ '_id' : ?0 }")
+    @Update("{ '$set' : { 'password' : ?1 } }")
+    void updatePassword(String id, String password);
+
+    @Query("{ '_id' : ?0 }")
+    @Update("{ '$set' : { 'key' : ?1 } }")
+    void updateKey(String id, String key);
 
     /**
-     * Find by name optional.
-     *
-     * @param name the name
-     * @return the optional
+     * Атомарно меняет пароль, мастер-ключ и API-ключ.
+     * Смена ключа инвалидирует старые сессии после восстановления пароля.
      */
-    @Query("{ 'name' : ?0}")
-    Optional<UserDBEntity> findByName(String name);
-
-    /**
-     * Find all by name limit list.
-     *
-     * @param regexp   the regexp
-     * @param pageable the pageable
-     * @return the list
-     */
-    @Query("{ 'name' : { $regex: ?0 } }")
-    List<UserDBEntity> findAllByNameLimit(String regexp, Pageable pageable);
-
-    /**
-     * Find all limit list.
-     *
-     * @param pageable the pageable
-     * @return the list
-     */
-    @Query("{}")
-    List<UserDBEntity> findAllLimit(Pageable pageable);
-
-    /**
-     * Find by master key and email optional.
-     *
-     * @param masterKey the master key
-     * @param email     the email
-     * @return the optional
-     */
-    @Query("{ 'master_key' : ?0, 'login' : ?1}")
-    Optional<UserDBEntity> findByMasterKeyAndEmail(String masterKey, String email);
+    @Query("{ '_id' : ?0 }")
+    @Update("{ '$set' : { 'password' : ?1, 'master_key' : ?2, 'key' : ?3 } }")
+    void updateCredentials(String id, String password, String masterKey, String key);
 }

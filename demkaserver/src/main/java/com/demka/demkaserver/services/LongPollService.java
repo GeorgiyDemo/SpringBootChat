@@ -1,118 +1,87 @@
 package com.demka.demkaserver.services;
 
-import com.demka.demkaserver.entities.database.LongPollDBEntity;
-import com.demka.demkaserver.repos.LongPollRepository;
-import com.demka.demkaserver.utils.UUIDUtil;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.demka.demkaserver.config.AppProperties;
+import com.demka.demkaserver.entities.DeletedMessage;
+import com.demka.demkaserver.entities.Message;
+import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.User;
+import com.demka.demkaserver.utils.TimeUtil;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.List;
-import java.util.Optional;
+import java.util.Objects;
 
 /**
- * Сервис для работы с лонгпулами
+ * Long polling: держит запрос, пока не появятся новые сообщения или не истечёт таймаут.
+ *
+ * <p>При включённых виртуальных потоках такой блокирующий цикл стоит дёшево
+ * и не съедает платформенные потоки Tomcat.</p>
  */
 @Service
+@RequiredArgsConstructor
 public class LongPollService {
 
-    private final LongPollRepository longPollRepo;
+    private final RoomService roomService;
+    private final MessageService messageService;
+    private final AppProperties properties;
 
-    /**
-     * Instantiates a new Long poll service.
-     *
-     * @param longPollRepo the long poll repo
-     */
-    @Autowired
-    public LongPollService(LongPollRepository longPollRepo) {
-        this.longPollRepo = longPollRepo;
+    public Updates waitForUpdates(User user, long ts) {
+        if (ts <= 0) {
+            return new Updates(List.of(), List.of(), TimeUtil.now());
+        }
+
+        Duration timeout = properties.getLongPoll().getTimeout();
+        Duration interval = properties.getLongPoll().getInterval();
+        long timeoutNanos = timeout == null ? Duration.ofSeconds(25).toNanos() : timeout.toNanos();
+        long intervalMillis = interval == null ? 700L : Math.max(50L, interval.toMillis());
+        long deadline = System.nanoTime() + timeoutNanos;
+
+        while (System.nanoTime() < deadline) {
+            List<Room> rooms = roomService.listForUser(user.getId());
+            List<Message> messages = messageService.updates(rooms, ts);
+            List<DeletedMessage> deletions = messageService.deletions(rooms, ts);
+
+            if (!messages.isEmpty() || !deletions.isEmpty()) {
+                long messageTs = messages.isEmpty()
+                        ? 0
+                        : messages.get(messages.size() - 1).getTimeCreated();
+                long deletionTs = deletions.stream()
+                        .map(DeletedMessage::getDeletedAt)
+                        .filter(Objects::nonNull)
+                        .mapToLong(Long::longValue)
+                        .max()
+                        .orElse(0L);
+
+                long newTs;
+                if (messages.isEmpty()) {
+                    newTs = deletionTs;
+                } else if (messages.size() < MessageService.MAX_PAGE_SIZE) {
+                    newTs = Math.max(messageTs, deletionTs);
+                } else {
+                    // Если сообщений ровно на страницу, не перескакиваем через ещё не отданные.
+                    newTs = messageTs;
+                }
+                if (newTs <= 0) {
+                    newTs = ts;
+                }
+
+                List<String> deletedIds = deletions.stream().map(DeletedMessage::getId).toList();
+                return new Updates(messages, deletedIds, newTs);
+            }
+
+            try {
+                Thread.sleep(intervalMillis);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+
+        return new Updates(List.of(), List.of(), ts);
     }
 
-    /**
-     * Создание нового лонгпула
-     *
-     * @param userId - иднетификатор пользователя
-     * @param ts     - UNIX-время последнего принятого сообщения
-     * @return long poll db entity
-     */
-    public LongPollDBEntity create(String userId, Long ts) {
-
-        LongPollDBEntity newPoll = new LongPollDBEntity();
-        newPoll.setId(UUIDUtil.newId());
-        newPoll.setTs(ts);
-        newPoll.setKey(UUIDUtil.newKey());
-        newPoll.setUserId(userId);
-        newPoll.setUrl(UUIDUtil.newURL());
-
-        longPollRepo.save(newPoll);
-        return newPoll;
-    }
-
-    /**
-     * Поиск лонгпула по URL
-     *
-     * @param url - URL лонгпула
-     * @return optional
-     */
-    public Optional<LongPollDBEntity> findByUrl(String url) {
-        return longPollRepo.findByUrl(url);
-    }
-
-    /**
-     * Поиск лонгпула по ключу и url
-     *
-     * @param key - ключ лонгпула
-     * @param url - URL лонгпула
-     * @return optional
-     */
-    public Optional<LongPollDBEntity> findByKeyAndUrl(String key, String url) {
-        return longPollRepo.findByKeyAndUrl(key, url);
-    }
-
-    /**
-     * Обновление данных лонгпула
-     *
-     * @param oldObj - старый объект лонгпула
-     * @param newObj - новый объект лонгпула
-     */
-    public void update(LongPollDBEntity oldObj, LongPollDBEntity newObj) {
-        longPollRepo.delete(oldObj);
-        longPollRepo.save(newObj);
-    }
-
-    /**
-     * Удаление лонгпула по его id
-     *
-     * @param pollId - иднетификатор лонгпула
-     */
-    public void delete(String pollId) {
-        longPollRepo.deleteById(pollId);
-    }
-
-    /**
-     * Удаление всех лонгпулов в коллекции.
-     * Необходим для отчистки всей коллекции при перезапуске сервера
-     * Используется в переопределенном InitializingBean
-     */
-    public void deleteAll() {
-        longPollRepo.deleteAll();
-    }
-
-    /**
-     * Поиск всех лонгпулов
-     *
-     * @return list
-     */
-    public List<LongPollDBEntity> findAll() {
-        return longPollRepo.findAll();
-    }
-
-    /**
-     * Поиск лонгпула по его id
-     *
-     * @param id - идентификатор лонгпула
-     * @return optional
-     */
-    public Optional<LongPollDBEntity> find(String id) {
-        return longPollRepo.findById(id);
+    public record Updates(List<Message> messages, List<String> deletedMessageIds, long ts) {
     }
 }

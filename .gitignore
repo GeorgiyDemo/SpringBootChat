@@ -1,9 +1,26 @@
-~*
 .DS_Store
-*.pyc
-other/database/mongodbdata/
-other/.env
-database/
+*.iml
+*.log
+~$*
+
+# IDE
+.idea/
+.vscode/
+
+# Local configuration
 .env
+.env.local
+
+# Java / Maven
+demkaserver/target/
+demkaserver/src/main/resources/static/
 newclient/newclient/target/
 newclient/newclient/.tempdata
+
+# Local MongoDB data
+database/
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.vite/

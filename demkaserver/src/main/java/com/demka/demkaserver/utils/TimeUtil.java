@@ -1,17 +1,30 @@
 package com.demka.demkaserver.utils;
 
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The type Time util.
+ * Время в UNIX-миллисекундах.
  */
-public class TimeUtil {
+public final class TimeUtil {
+
+    private static final AtomicLong LAST_UNIQUE_TIMESTAMP = new AtomicLong();
+
+    private TimeUtil() {
+    }
+
+    public static long now() {
+        return Instant.now().toEpochMilli();
+    }
+
     /**
-     * Возвращает текущее UNIX-время системы
-     *
-     * @return Текущее UNIX-время
+     * Строго возрастающая метка времени в пределах JVM.
+     * Нужна сообщениям и tombstone-записям, чтобы курсор long polling
+     * не терял события, созданные в одну и ту же миллисекунду.
      */
-    public static long unixTime() {
-        return Instant.now().getEpochSecond();
+    public static long uniqueNow() {
+        return LAST_UNIQUE_TIMESTAMP.updateAndGet(previous ->
+                Math.max(System.currentTimeMillis(), previous + 1)
+        );
     }
 }
