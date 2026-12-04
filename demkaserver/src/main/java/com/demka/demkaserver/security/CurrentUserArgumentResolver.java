@@ -45,7 +45,6 @@ public class CurrentUserArgumentResolver implements HandlerMethodArgumentResolve
             throw ApiException.unauthorized("Требуется авторизация");
         }
 
-        return userService.findByKey(token)
-                .orElseThrow(() -> ApiException.unauthorized("Ключ недействителен, войдите заново"));
+        return userService.requireByKey(token);
     }
 }

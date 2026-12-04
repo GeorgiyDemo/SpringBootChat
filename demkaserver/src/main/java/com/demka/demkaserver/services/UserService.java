@@ -4,7 +4,10 @@ import com.demka.demkaserver.dto.RegisterRequest;
 import com.demka.demkaserver.entities.User;
 import com.demka.demkaserver.errors.ApiException;
 import com.demka.demkaserver.repos.UserRepository;
+import com.demka.demkaserver.security.AuthSession;
 import com.demka.demkaserver.security.PasswordService;
+import com.demka.demkaserver.security.SessionTokens;
+import com.demka.demkaserver.security.TokenService;
 import com.demka.demkaserver.utils.TimeUtil;
 import com.demka.demkaserver.utils.UUIDUtil;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +33,7 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final PasswordService passwordService;
+    private final TokenService tokenService;
 
     public User register(RegisterRequest request) {
         String login = normalizeLogin(request.login());
@@ -106,23 +110,68 @@ public class UserService {
                 encodedMasterKey,
                 UUIDUtil.newKey()
         );
+        endSession(user.getId());
         return requireById(user.getId());
     }
 
-    public Optional<User> findByKey(String key) {
-        if (key == null || key.isBlank()) {
-            return Optional.empty();
+    public AuthSession startSession(User user) {
+        SessionTokens tokens = tokenService.issue();
+        userRepository.updateSession(
+                user.getId(),
+                tokens.accessToken(),
+                tokens.accessExpiresAt(),
+                tokens.refreshTokenHash(),
+                tokens.refreshExpiresAt()
+        );
+        return new AuthSession(user, tokens);
+    }
+
+    public AuthSession refreshSession(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw refreshInvalid();
         }
-        return userRepository.findByKey(key);
+
+        User user = userRepository.findByRefreshTokenHash(tokenService.hash(refreshToken))
+                .orElseThrow(this::refreshInvalid);
+
+        if (tokenService.isRefreshExpired(user)) {
+            throw refreshInvalid();
+        }
+        return startSession(user);
+    }
+
+    public void endSession(String userId) {
+        SessionTokens invalid = tokenService.invalidated();
+        userRepository.updateSession(
+                userId,
+                invalid.accessToken(),
+                invalid.accessExpiresAt(),
+                invalid.refreshTokenHash(),
+                invalid.refreshExpiresAt()
+        );
+    }
+
+    public User requireByKey(String key) {
+        if (key == null || key.isBlank()) {
+            throw ApiException.unauthorized("Требуется авторизация");
+        }
+
+        User user = userRepository.findByKey(key)
+                .orElseThrow(() -> ApiException.unauthorized("Ключ недействителен, войдите заново"));
+
+        if (tokenService.isAccessExpired(user)) {
+            throw new ApiException(
+                    HttpStatus.UNAUTHORIZED,
+                    "TOKEN_EXPIRED",
+                    "Сессия истекла, обновите токен"
+            );
+        }
+        return user;
     }
 
     public User requireById(String id) {
         return userRepository.findById(id)
                 .orElseThrow(() -> ApiException.notFound("USER_NOT_FOUND", "Пользователь не найден"));
-    }
-
-    public void rotateKey(String userId) {
-        userRepository.updateKey(userId, UUIDUtil.newKey());
     }
 
     public List<User> findAllByIds(Collection<String> ids) {
@@ -166,6 +215,14 @@ public class UserService {
         return ApiException.badRequest(
                 "RESET_FAILED",
                 "Не удалось сменить пароль: проверьте e-mail и мастер-ключ"
+        );
+    }
+
+    private ApiException refreshInvalid() {
+        return new ApiException(
+                HttpStatus.UNAUTHORIZED,
+                "REFRESH_TOKEN_INVALID",
+                "Refresh-токен недействителен, войдите заново"
         );
     }
 }

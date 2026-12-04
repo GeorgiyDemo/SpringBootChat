@@ -4,6 +4,7 @@ import com.demka.demkaserver.config.AppProperties;
 import com.demka.demkaserver.entities.DeletedMessage;
 import com.demka.demkaserver.entities.Message;
 import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.RoomEvent;
 import com.demka.demkaserver.entities.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,12 @@ class LongPollServiceTest {
     @Mock
     private MessageService messageService;
 
+    @Mock
+    private RoomEventService roomEventService;
+
+    @Mock
+    private MessageClock messageClock;
+
     private LongPollService longPollService;
 
     @BeforeEach
@@ -34,7 +41,7 @@ class LongPollServiceTest {
         AppProperties properties = new AppProperties();
         properties.getLongPoll().setTimeout(Duration.ofMillis(150));
         properties.getLongPoll().setInterval(Duration.ofMillis(10));
-        longPollService = new LongPollService(roomService, messageService, properties);
+        longPollService = new LongPollService(roomService, messageService, roomEventService, messageClock, properties);
     }
 
     @Test
@@ -45,6 +52,7 @@ class LongPollServiceTest {
         when(roomService.listForUser("u1")).thenReturn(List.of(room));
         when(messageService.updates(List.of(room), 1000L)).thenReturn(List.of(message));
         when(messageService.deletions(List.of(room), 1000L)).thenReturn(List.of());
+        when(roomEventService.updates("u1", 1000L)).thenReturn(List.of());
 
         LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
 
@@ -65,6 +73,7 @@ class LongPollServiceTest {
         when(roomService.listForUser("u1")).thenReturn(List.of(room));
         when(messageService.updates(List.of(room), 1000L)).thenReturn(List.of());
         when(messageService.deletions(List.of(room), 1000L)).thenReturn(List.of(deletion));
+        when(roomEventService.updates("u1", 1000L)).thenReturn(List.of());
 
         LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
 
@@ -74,12 +83,35 @@ class LongPollServiceTest {
     }
 
     @Test
+    void returnsRoomEventsAndAdvancesCursor() {
+        User user = user("u1");
+        Room room = room("r1");
+        RoomEvent event = new RoomEvent();
+        event.setId("e1");
+        event.setUserId("u1");
+        event.setRoomId("r1");
+        event.setType(com.demka.demkaserver.entities.RoomEventType.MEMBER_REMOVED);
+        event.setCreatedAt(1800L);
+
+        when(roomService.listForUser("u1")).thenReturn(List.of(room));
+        when(messageService.updates(List.of(room), 1000L)).thenReturn(List.of());
+        when(messageService.deletions(List.of(room), 1000L)).thenReturn(List.of());
+        when(roomEventService.updates("u1", 1000L)).thenReturn(List.of(event));
+
+        LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
+
+        assertThat(updates.roomEvents()).containsExactly(event);
+        assertThat(updates.ts()).isEqualTo(1800L);
+    }
+
+    @Test
     void returnsSameCursorOnTimeout() {
         User user = user("u1");
         Room room = room("r1");
         when(roomService.listForUser("u1")).thenReturn(List.of(room));
         when(messageService.updates(eq(List.of(room)), eq(1000L))).thenReturn(List.of());
         when(messageService.deletions(eq(List.of(room)), eq(1000L))).thenReturn(List.of());
+        when(roomEventService.updates(eq("u1"), eq(1000L))).thenReturn(List.of());
 
         LongPollService.Updates updates = longPollService.waitForUpdates(user, 1000L);
 
@@ -90,6 +122,8 @@ class LongPollServiceTest {
 
     @Test
     void returnsServerTimeForInitialRequest() {
+        when(messageClock.current()).thenReturn(123L);
+
         LongPollService.Updates updates = longPollService.waitForUpdates(user("u1"), 0);
 
         assertThat(updates.messages()).isEmpty();

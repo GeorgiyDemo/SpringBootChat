@@ -31,6 +31,7 @@ public class RoomService {
     private final RoomRepository roomRepository;
     private final UserRepository userRepository;
     private final MessageRepository messageRepository;
+    private final RoomEventService roomEventService;
 
     public List<Room> listForUser(String userId) {
         return roomRepository.findByUsersContainingOrderByTimeCreatedDesc(userId);
@@ -63,7 +64,14 @@ public class RoomService {
         room.setCreatorId(creator.getId());
         room.setUsers(new ArrayList<>(allMemberIds));
         room.setTimeCreated(TimeUtil.now());
-        return roomRepository.save(room);
+        Room savedRoom = roomRepository.save(room);
+
+        for (String memberId : savedRoom.getUsers()) {
+            if (!memberId.equals(creator.getId())) {
+                roomEventService.memberAdded(savedRoom, memberId);
+            }
+        }
+        return savedRoom;
     }
 
     public Room requireMember(String roomId, String userId) {
@@ -95,7 +103,9 @@ public class RoomService {
         }
 
         roomRepository.addUser(room.getId(), user.getId());
-        return requireRoom(room.getId());
+        Room updated = requireRoom(room.getId());
+        roomEventService.memberAdded(updated, user.getId());
+        return updated;
     }
 
     public Room removeMember(User requester, String roomId, String userId) {
@@ -109,13 +119,16 @@ public class RoomService {
         }
 
         roomRepository.removeUser(room.getId(), userId);
-        return requireRoom(room.getId());
+        Room updated = requireRoom(room.getId());
+        roomEventService.memberRemoved(updated, userId);
+        return updated;
     }
 
     public void delete(User requester, String roomId) {
         Room room = requireCreator(roomId, requester.getId());
         messageRepository.deleteByRoomId(room.getId());
         roomRepository.delete(room);
+        roomEventService.roomDeleted(room);
     }
 
     /**

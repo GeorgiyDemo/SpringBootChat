@@ -6,6 +6,8 @@ export interface User {
 
 export interface AuthResponse {
   token: string;
+  refreshToken: string;
+  expiresAt: number;
   user: User;
 }
 
@@ -29,15 +31,25 @@ export interface Message {
   timeCreated: number;
 }
 
+export type RoomEventType = "ROOM_DELETED" | "MEMBER_ADDED" | "MEMBER_REMOVED";
+
+export interface RoomEvent {
+  type: RoomEventType;
+  roomId: string;
+  roomName?: string;
+}
+
 export interface LongPollResponse {
   messages: Message[];
   deletedMessageIds?: string[];
+  roomEvents?: RoomEvent[];
   ts: number;
 }
 
 export interface LongPollUpdate {
   messages: Message[];
   deletedMessageIds: string[];
+  roomEvents: RoomEvent[];
 }
 
 export interface ApiErrorPayload {

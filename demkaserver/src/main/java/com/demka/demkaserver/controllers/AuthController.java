@@ -2,11 +2,13 @@ package com.demka.demkaserver.controllers;
 
 import com.demka.demkaserver.dto.AuthResponse;
 import com.demka.demkaserver.dto.LoginRequest;
+import com.demka.demkaserver.dto.RefreshTokenRequest;
 import com.demka.demkaserver.dto.RegisterRequest;
 import com.demka.demkaserver.dto.ResetPasswordRequest;
 import com.demka.demkaserver.dto.UserDto;
 import com.demka.demkaserver.entities.User;
 import com.demka.demkaserver.security.AuthRateLimiter;
+import com.demka.demkaserver.security.AuthSession;
 import com.demka.demkaserver.security.CurrentUser;
 import com.demka.demkaserver.services.UserService;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
@@ -44,7 +46,7 @@ public class AuthController {
                                  HttpServletRequest httpRequest) {
         rateLimiter.check(clientKey(httpRequest, "register"));
         User user = userService.register(request);
-        return new AuthResponse(user.getKey(), UserDto.from(user));
+        return toResponse(userService.startSession(user));
     }
 
     @SecurityRequirements
@@ -54,7 +56,15 @@ public class AuthController {
         rateLimiter.check(clientKey(httpRequest, "login"));
         rateLimiter.check(clientKey(httpRequest, "login:" + normalize(request.login())));
         User user = userService.authenticate(request.login(), request.password());
-        return new AuthResponse(user.getKey(), UserDto.from(user));
+        return toResponse(userService.startSession(user));
+    }
+
+    @SecurityRequirements
+    @PostMapping("/refresh")
+    public AuthResponse refresh(@Valid @RequestBody RefreshTokenRequest request,
+                                HttpServletRequest httpRequest) {
+        rateLimiter.check(clientKey(httpRequest, "refresh"));
+        return toResponse(userService.refreshSession(request.refreshToken()));
     }
 
     @GetMapping("/me")
@@ -78,7 +88,16 @@ public class AuthController {
     @PostMapping("/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void logout(@CurrentUser User user) {
-        userService.rotateKey(user.getId());
+        userService.endSession(user.getId());
+    }
+
+    private AuthResponse toResponse(AuthSession session) {
+        return new AuthResponse(
+                session.tokens().accessToken(),
+                session.tokens().refreshToken(),
+                session.tokens().accessExpiresAt(),
+                UserDto.from(session.user())
+        );
     }
 
     private String clientKey(HttpServletRequest request, String action) {

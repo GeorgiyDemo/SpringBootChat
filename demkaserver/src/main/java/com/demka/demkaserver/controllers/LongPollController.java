@@ -2,10 +2,10 @@ package com.demka.demkaserver.controllers;
 
 import com.demka.demkaserver.dto.LongPollResponse;
 import com.demka.demkaserver.dto.MessageDto;
+import com.demka.demkaserver.dto.RoomEventDto;
 import com.demka.demkaserver.entities.User;
 import com.demka.demkaserver.security.CurrentUser;
 import com.demka.demkaserver.services.LongPollService;
-import com.demka.demkaserver.utils.TimeUtil;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
@@ -41,13 +41,19 @@ public class LongPollController {
         if (normalizedTs <= 0) {
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
-                    .body(new LongPollResponse(List.of(), List.of(), TimeUtil.now()));
+                    .body(new LongPollResponse(
+                            List.of(),
+                            List.of(),
+                            List.of(),
+                            longPollService.currentCursor()
+                    ));
         }
 
         LongPollService.Updates updates = longPollService.waitForUpdates(user, normalizedTs);
         LongPollResponse response = new LongPollResponse(
                 updates.messages().stream().map(MessageDto::from).toList(),
                 updates.deletedMessageIds(),
+                updates.roomEvents().stream().map(RoomEventDto::from).toList(),
                 updates.ts()
         );
 

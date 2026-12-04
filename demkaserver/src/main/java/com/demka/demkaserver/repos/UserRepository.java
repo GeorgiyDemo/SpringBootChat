@@ -19,6 +19,8 @@ public interface UserRepository extends MongoRepository<User, String> {
 
     Optional<User> findByKey(String key);
 
+    Optional<User> findByRefreshTokenHash(String refreshTokenHash);
+
     boolean existsByLogin(String login);
 
     boolean existsByName(String name);
@@ -34,8 +36,8 @@ public interface UserRepository extends MongoRepository<User, String> {
     void updatePassword(String id, String password);
 
     @Query("{ '_id' : ?0 }")
-    @Update("{ '$set' : { 'key' : ?1 } }")
-    void updateKey(String id, String key);
+    @Update("{ '$set' : { 'key' : ?1, 'key_expires_at' : ?2, 'refresh_token_hash' : ?3, 'refresh_expires_at' : ?4 } }")
+    void updateSession(String id, String key, Long keyExpiresAt, String refreshTokenHash, Long refreshExpiresAt);
 
     /**
      * Атомарно меняет пароль, мастер-ключ и API-ключ.

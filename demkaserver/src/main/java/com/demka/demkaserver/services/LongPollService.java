@@ -4,8 +4,8 @@ import com.demka.demkaserver.config.AppProperties;
 import com.demka.demkaserver.entities.DeletedMessage;
 import com.demka.demkaserver.entities.Message;
 import com.demka.demkaserver.entities.Room;
+import com.demka.demkaserver.entities.RoomEvent;
 import com.demka.demkaserver.entities.User;
-import com.demka.demkaserver.utils.TimeUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -25,11 +25,17 @@ public class LongPollService {
 
     private final RoomService roomService;
     private final MessageService messageService;
+    private final RoomEventService roomEventService;
+    private final MessageClock messageClock;
     private final AppProperties properties;
+
+    public long currentCursor() {
+        return messageClock.current();
+    }
 
     public Updates waitForUpdates(User user, long ts) {
         if (ts <= 0) {
-            return new Updates(List.of(), List.of(), TimeUtil.now());
+            return new Updates(List.of(), List.of(), List.of(), currentCursor());
         }
 
         Duration timeout = properties.getLongPoll().getTimeout();
@@ -42,8 +48,9 @@ public class LongPollService {
             List<Room> rooms = roomService.listForUser(user.getId());
             List<Message> messages = messageService.updates(rooms, ts);
             List<DeletedMessage> deletions = messageService.deletions(rooms, ts);
+            List<RoomEvent> roomEvents = roomEventService.updates(user.getId(), ts);
 
-            if (!messages.isEmpty() || !deletions.isEmpty()) {
+            if (!messages.isEmpty() || !deletions.isEmpty() || !roomEvents.isEmpty()) {
                 long messageTs = messages.isEmpty()
                         ? 0
                         : messages.get(messages.size() - 1).getTimeCreated();
@@ -53,12 +60,18 @@ public class LongPollService {
                         .mapToLong(Long::longValue)
                         .max()
                         .orElse(0L);
+                long eventTs = roomEvents.stream()
+                        .map(RoomEvent::getCreatedAt)
+                        .filter(Objects::nonNull)
+                        .mapToLong(Long::longValue)
+                        .max()
+                        .orElse(0L);
 
                 long newTs;
                 if (messages.isEmpty()) {
-                    newTs = deletionTs;
+                    newTs = Math.max(deletionTs, eventTs);
                 } else if (messages.size() < MessageService.MAX_PAGE_SIZE) {
-                    newTs = Math.max(messageTs, deletionTs);
+                    newTs = Math.max(messageTs, Math.max(deletionTs, eventTs));
                 } else {
                     // Если сообщений ровно на страницу, не перескакиваем через ещё не отданные.
                     newTs = messageTs;
@@ -68,7 +81,7 @@ public class LongPollService {
                 }
 
                 List<String> deletedIds = deletions.stream().map(DeletedMessage::getId).toList();
-                return new Updates(messages, deletedIds, newTs);
+                return new Updates(messages, deletedIds, roomEvents, newTs);
             }
 
             try {
@@ -79,9 +92,14 @@ public class LongPollService {
             }
         }
 
-        return new Updates(List.of(), List.of(), ts);
+        return new Updates(List.of(), List.of(), List.of(), ts);
     }
 
-    public record Updates(List<Message> messages, List<String> deletedMessageIds, long ts) {
+    public record Updates(
+            List<Message> messages,
+            List<String> deletedMessageIds,
+            List<RoomEvent> roomEvents,
+            long ts
+    ) {
     }
 }

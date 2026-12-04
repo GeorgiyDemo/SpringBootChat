@@ -52,10 +52,16 @@ export function useLongPoll({
           callbacksRef.current.onStatus("online");
 
           const deletedMessageIds = response.deletedMessageIds ?? [];
-          if (response.messages.length > 0 || deletedMessageIds.length > 0) {
+          const roomEvents = response.roomEvents ?? [];
+          if (
+            response.messages.length > 0 ||
+            deletedMessageIds.length > 0 ||
+            roomEvents.length > 0
+          ) {
             callbacksRef.current.onUpdate({
               messages: response.messages,
               deletedMessageIds,
+              roomEvents,
             });
           }
         } catch (error) {

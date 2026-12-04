@@ -415,6 +415,49 @@ export function useChat({ session, onUnauthorized, onError }: UseChatOptions) {
   const handleUpdates = useCallback(
     (update: LongPollUpdate) => {
       let needsRoomsRefresh = false;
+      const removedRoomIds = new Set<string>();
+      let addedToRoom = false;
+
+      for (const event of update.roomEvents) {
+        if (event.type === "MEMBER_ADDED") {
+          addedToRoom = true;
+        } else {
+          removedRoomIds.add(event.roomId);
+        }
+      }
+
+      if (removedRoomIds.size > 0) {
+        const nextRoomId =
+          selectedRoomIdRef.current && removedRoomIds.has(selectedRoomIdRef.current)
+            ? (roomsRef.current.find((room) => !removedRoomIds.has(room.id))?.id ?? null)
+            : selectedRoomIdRef.current;
+
+        setRooms((current) => current.filter((room) => !removedRoomIds.has(room.id)));
+        setMessagesByRoom((current) => {
+          const next = { ...current };
+          removedRoomIds.forEach((roomId) => delete next[roomId]);
+          return next;
+        });
+        setHasMoreByRoom((current) => {
+          const next = { ...current };
+          removedRoomIds.forEach((roomId) => delete next[roomId]);
+          return next;
+        });
+        setUnread((current) => {
+          const next = { ...current };
+          removedRoomIds.forEach((roomId) => delete next[roomId]);
+          return next;
+        });
+
+        if (nextRoomId !== selectedRoomIdRef.current) {
+          selectRoom(nextRoomId);
+        }
+      }
+
+      if (addedToRoom) {
+        needsRoomsRefresh = true;
+      }
+
       const deletedIds = new Set(update.deletedMessageIds);
       if (deletedIds.size > 0) {
         deletedIds.forEach((id) => knownMessageIdsRef.current.delete(id));
@@ -439,6 +482,10 @@ export function useChat({ session, onUnauthorized, onError }: UseChatOptions) {
           continue;
         }
         knownMessageIdsRef.current.add(message.id);
+
+        if (removedRoomIds.has(message.roomId)) {
+          continue;
+        }
 
         if (!roomsRef.current.some((room) => room.id === message.roomId)) {
           needsRoomsRefresh = true;
@@ -499,7 +546,7 @@ export function useChat({ session, onUnauthorized, onError }: UseChatOptions) {
         void refreshRooms();
       }
     },
-    [refreshRooms, session.user.id],
+    [refreshRooms, session.user.id, selectRoom],
   );
 
   useLongPoll({
